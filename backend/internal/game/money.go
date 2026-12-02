@@ -294,7 +294,7 @@ func (g *Game) bankrupt(payer int, claims map[int]int, details ...BankruptcyDeta
 
 	for i := range g.Trades {
 		t := g.Trades[i]
-		if t.Status == TradeOpen && (t.From == payer || t.To == payer) {
+		if t.Status == TradeOpen && g.isParticipant(t, payer) {
 			t.Status = TradeLapsed
 		}
 	}

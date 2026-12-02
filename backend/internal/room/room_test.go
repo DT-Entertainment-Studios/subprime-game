@@ -467,7 +467,16 @@ func TestSetAutopilotAllowedDuringDebt(t *testing.T) {
 		t.Errorf("debtor = %d, want %d", after.Game.Debtor, debtorIdx)
 	}
 	wantRoomError(t, r.HandleIntent(currentID, Intent{Type: "roll"}), 403, "debt_outstanding")
-	wantRoomError(t, r.HandleIntent(thirdID, Intent{Type: "propose_trade", Trade: &game.TradeInput{To: currentIdx, OfferCash: 20, RequestCash: 10}}), 403, "debt_outstanding")
+	thirdSeat := -1
+	for i, p := range snap.Game.Players {
+		if p.ID == thirdID {
+			thirdSeat = i
+		}
+	}
+	wantRoomError(t, r.HandleIntent(thirdID, Intent{Type: "propose_trade", Trade: &game.TradeInput{Transfers: []game.TradeTransfer{
+		{From: thirdSeat, To: currentIdx, Kind: game.TradeCash, Cash: 20},
+		{From: currentIdx, To: thirdSeat, Kind: game.TradeCash, Cash: 10},
+	}}}), 403, "debt_outstanding")
 }
 
 func TestCounterTradeOutOfTurn(t *testing.T) {
@@ -492,7 +501,10 @@ func TestCounterTradeOutOfTurn(t *testing.T) {
 		otherSeat = 1
 	}
 	// The active player proposes a cash trade before rolling.
-	if err := r.HandleIntent(activeID, Intent{Type: "propose_trade", Trade: &game.TradeInput{To: otherSeat, OfferCash: 20, RequestCash: 10}}); err != nil {
+	if err := r.HandleIntent(activeID, Intent{Type: "propose_trade", Trade: &game.TradeInput{Transfers: []game.TradeTransfer{
+		{From: snap.Game.Current, To: otherSeat, Kind: game.TradeCash, Cash: 20},
+		{From: otherSeat, To: snap.Game.Current, Kind: game.TradeCash, Cash: 10},
+	}}}); err != nil {
 		t.Fatalf("propose_trade error = %v", err)
 	}
 	snap = r.Snapshot(otherID)
@@ -501,7 +513,10 @@ func TestCounterTradeOutOfTurn(t *testing.T) {
 	}
 	id := snap.Game.Trades[0].ID
 	// The other player is not active and must still be able to counter.
-	counter := &game.TradeInput{To: snap.Game.Current, OfferCash: 10, RequestCash: 20, CounterTo: id}
+	counter := &game.TradeInput{Transfers: []game.TradeTransfer{
+		{From: otherSeat, To: snap.Game.Current, Kind: game.TradeCash, Cash: 10},
+		{From: snap.Game.Current, To: otherSeat, Kind: game.TradeCash, Cash: 20},
+	}, CounterTo: id}
 	if err := r.HandleIntent(otherID, Intent{Type: "propose_trade", Trade: counter}); err != nil {
 		t.Fatalf("counter propose_trade out of turn error = %v", err)
 	}

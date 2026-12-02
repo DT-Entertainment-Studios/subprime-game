@@ -113,16 +113,29 @@ export interface Auction {
 
 export type TradeStatus = 'open' | 'accepted' | 'declined' | 'lapsed' | 'countered';
 
+export type TradeTransferKind = 'tile' | 'cash' | 'card';
+
+/** One asset movement inside a trade: what goes from whom to whom. */
+export interface TradeTransfer {
+	from: number;
+	to: number;
+	kind: TradeTransferKind;
+	/** Board index of a `tile` transfer. */
+	tile?: number;
+	/** Amount in GE of a `cash` transfer. */
+	cash?: number;
+	/** Number of workshop passes of a `card` transfer. */
+	cards?: number;
+}
+
 export interface TradeOffer {
 	id: string;
 	from: number;
-	to: number;
-	offerTiles: number[];
-	requestTiles: number[];
-	offerCash: number;
-	requestCash: number;
-	offerCards: number;
-	requestCards: number;
+	transfers: TradeTransfer[];
+	/** Sorted seats that take part in the deal. */
+	participants: number[];
+	/** Seats that already agreed; the proposer is in here from the start. */
+	accepted: number[];
 	status: TradeStatus;
 	createdAt: string;
 }
@@ -229,13 +242,7 @@ export interface User {
 }
 
 export interface TradeInput {
-	to: number;
-	offerTiles: number[];
-	requestTiles: number[];
-	offerCash: number;
-	requestCash: number;
-	offerCards: number;
-	requestCards: number;
+	transfers: TradeTransfer[];
 	/** Optional id of the open offer this proposal replaces (counter-offer). */
 	counterTo?: string;
 }

@@ -240,10 +240,17 @@
 						</details>
 					{/if}
 
-					<details class="card" bind:open={tradeUI.panelOpen}>
-						<summary>Handel</summary>
-						<TradePanel {game} {me} onIntent={send} />
-					</details>
+					{#if !me.bankrupt}
+						<section class="card">
+							<div class="row between">
+								<h3>Handel</h3>
+								<button class="plain" onclick={() => tradeUI.openPanel()}>Handeln</button>
+							</div>
+							<p class="muted trade-hint">
+								Tausche Felder, Bargeld und Pannenhilfen mit mehreren Spielern.
+							</p>
+						</section>
+					{/if}
 				{/if}
 
 				<section class="card">
@@ -258,6 +265,9 @@
 		<CardPopups {game} {me} />
 		{#if game.phase === 'playing'}
 			<TradePopups {game} {me} onIntent={send} />
+		{/if}
+		{#if me && game.phase === 'playing' && !me.bankrupt && tradeUI.panelOpen}
+			<TradePanel {game} {me} onIntent={send} />
 		{/if}
 		{#if me && game.phase === 'playing'}<AutopilotToast {game} {me} />{/if}
 	{/if}
@@ -339,6 +349,11 @@
 
 	.between {
 		justify-content: space-between;
+	}
+
+	.trade-hint {
+		font-size: 0.8rem;
+		margin: 0.15rem 0 0;
 	}
 
 	details summary {

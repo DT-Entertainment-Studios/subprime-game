@@ -136,20 +136,18 @@ const (
 	TradeCountered TradeStatus = "countered"
 )
 
-// TradeOffer is a proposal between two players. JailCards holds the number of
-// get-out-of-jail cards offered.
+// TradeOffer is a proposal between two or more players. Transfers lists every
+// asset movement in the deal; Participants is the sorted set of players that
+// appear in it. The proposer counts as accepted from the start, every other
+// participant has to accept before the trade is applied.
 type TradeOffer struct {
-	ID           string      `json:"id"`
-	From         int         `json:"from"`
-	To           int         `json:"to"`
-	OfferTiles   []int       `json:"offerTiles"`
-	RequestTiles []int       `json:"requestTiles"`
-	OfferCash    int         `json:"offerCash"`
-	RequestCash  int         `json:"requestCash"`
-	OfferCards   int         `json:"offerCards"`
-	RequestCards int         `json:"requestCards"`
-	Status       TradeStatus `json:"status"`
-	CreatedAt    time.Time   `json:"createdAt"`
+	ID           string          `json:"id"`
+	From         int             `json:"from"`
+	Transfers    []TradeTransfer `json:"transfers"`
+	Participants []int           `json:"participants"`
+	Accepted     []int           `json:"accepted"`
+	Status       TradeStatus     `json:"status"`
+	CreatedAt    time.Time       `json:"createdAt"`
 }
 
 // Event is one entry of the append-only event log.

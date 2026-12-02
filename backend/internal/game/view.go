@@ -81,8 +81,9 @@ func (g *Game) StateFor(viewer int) State {
 	trades := make([]TradeOffer, len(g.Trades))
 	for i, t := range g.Trades {
 		trades[i] = *t
-		trades[i].OfferTiles = append([]int{}, t.OfferTiles...)
-		trades[i].RequestTiles = append([]int{}, t.RequestTiles...)
+		trades[i].Transfers = append([]TradeTransfer(nil), t.Transfers...)
+		trades[i].Participants = append([]int(nil), t.Participants...)
+		trades[i].Accepted = append([]int(nil), t.Accepted...)
 	}
 	events := make([]Event, len(g.Events))
 	copy(events, g.Events)

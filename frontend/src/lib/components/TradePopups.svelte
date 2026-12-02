@@ -1,6 +1,7 @@
 <script lang="ts">
 	import type { GameState, Intent, Player, TradeOffer } from '#lib/types';
 	import { tradeUI } from '#lib/trade-ui.svelte';
+	import { joinSeats } from '#lib/trade';
 	import TradeDetails from './TradeDetails.svelte';
 	import IconArrowsExchange from '@tabler/icons-svelte/icons/arrows-exchange';
 	import IconX from '@tabler/icons-svelte/icons/x';
@@ -39,57 +40,62 @@
 
 	/** One short line stating whether the viewer takes part in the trade. */
 	function participation(trade: TradeOffer): string {
-		const fromName = game.players[trade.from]?.name ?? '?';
-		const toName = game.players[trade.to]?.name ?? '?';
-		if (!me || (trade.from !== me.seat && trade.to !== me.seat)) {
-			return `Tausch zwischen ${fromName} und ${toName}.`;
+		if (!me || !trade.participants.includes(me.seat)) {
+			return `Tausch zwischen ${joinSeats(game, trade.participants)}.`;
 		}
-		if (trade.to === me.seat) return 'Gerichtet an dich.';
-		return 'Dein Angebot.';
+		if (trade.from === me.seat) return 'Dein Angebot.';
+		if (trade.accepted.includes(me.seat)) return 'Du hast bereits zugestimmt.';
+		return 'Gerichtet an dich.';
+	}
+
+	function waitingFor(trade: TradeOffer): number[] {
+		return trade.participants.filter((seat) => !trade.accepted.includes(seat));
 	}
 </script>
 
 {#if popups.length > 0}
 	<div class="popups">
 		{#each popups as trade (trade.id)}
-			<aside class="popup card" aria-label={`Tauschangebot ${game.players[trade.from]?.name} an ${game.players[trade.to]?.name}`}>
+			<aside class="popup card" aria-label={`Tauschangebot von ${game.players[trade.from]?.name ?? '?'}`}>
 				<header class="row">
 					<span class="aura"><IconArrowsExchange stroke={2} /></span>
 					<strong>Tauschangebot</strong>
-					{#if me && trade.to === me.seat}<span class="pill mine">für dich</span>{/if}
+					{#if me && trade.participants.includes(me.seat) && trade.from !== me.seat}
+						<span class="pill mine">für dich</span>
+					{/if}
 					<button class="plain close" aria-label="Popup schließen" onclick={() => dismiss(trade.id)}>
 						<IconX stroke={2} />
 					</button>
 				</header>
-				<p class="parties">
-					<strong>{game.players[trade.from]?.name}</strong>
-					<span class="muted">→</span>
-					<strong>{game.players[trade.to]?.name}</strong>
-				</p>
+				<p class="parties">{joinSeats(game, trade.participants)}</p>
 				<p class="muted context">{participation(trade)}</p>
 				<TradeDetails {game} {trade} />
-				{#if me && trade.to === me.seat}
-					<div class="row actions">
-						<button
-							class="plain"
-							onclick={() => onIntent({ type: 'respond_trade', tradeId: trade.id, accept: false })}
-						>
-							Ablehnen
-						</button>
-						<button class="plain" onclick={() => { tradeUI.requestCounter(trade.id); dismiss(trade.id); }}>
-							Gegenangebot
-						</button>
-						<button
-							class="primary"
-							onclick={() => onIntent({ type: 'respond_trade', tradeId: trade.id, accept: true })}
-						>
-							Annehmen
-						</button>
-					</div>
-				{:else if me && trade.from === me.seat}
-					<p class="muted waiting">Wartet auf die Antwort von {game.players[trade.to]?.name}.</p>
+				{#if me && trade.participants.includes(me.seat)}
+					{#if trade.from === me.seat}
+						<p class="muted waiting">Wartet auf die Zustimmung von {joinSeats(game, waitingFor(trade))}.</p>
+					{:else if trade.accepted.includes(me.seat)}
+						<p class="muted waiting">Du hast zugestimmt. Wartet auf {joinSeats(game, waitingFor(trade))}.</p>
+					{:else}
+						<div class="row actions">
+							<button
+								class="plain"
+								onclick={() => onIntent({ type: 'respond_trade', tradeId: trade.id, accept: false })}
+							>
+								Ablehnen
+							</button>
+							<button class="plain" onclick={() => { tradeUI.requestCounter(trade.id); dismiss(trade.id); }}>
+								Gegenangebot
+							</button>
+							<button
+								class="primary"
+								onclick={() => onIntent({ type: 'respond_trade', tradeId: trade.id, accept: true })}
+							>
+								Annehmen
+							</button>
+						</div>
+					{/if}
 				{:else}
-					<p class="muted waiting">Details wie gehabt im Handelsbereich.</p>
+					<p class="muted waiting">Details im Handelsbereich.</p>
 				{/if}
 			</aside>
 		{/each}

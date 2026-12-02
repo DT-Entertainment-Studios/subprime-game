@@ -40,9 +40,24 @@ function game(): GameState {
 			jailFine: 50,
 			auctionSeconds: 15
 		},
-		board: [],
-		players: [player(0, 'Anton'), player(1, 'Berta')],
-		tiles: [],
+		board: [
+			{ index: 0, name: 'Los', type: 'go' },
+			{
+				index: 1,
+				name: 'Zollgasse',
+				type: 'street',
+				group: 'braun',
+				price: 60,
+				rents: [2, 10, 30, 90, 160, 250],
+				build: 50,
+				sell: 42
+			}
+		],
+		players: [player(0, 'Anton'), player(1, 'Berta'), player(2, 'Cäsar')],
+		tiles: [
+			{ owner: -1, houses: 0, mortgaged: false },
+			{ owner: 0, houses: 0, mortgaged: false }
+		],
 		current: 0,
 		debtor: -1,
 		turnPhase: 'awaiting_roll',
@@ -54,42 +69,48 @@ function game(): GameState {
 	};
 }
 
-function trade(overrides: Partial<TradeOffer> = {}): TradeOffer {
+function offer(): TradeOffer {
 	return {
 		id: 'trade-1',
 		from: 0,
-		to: 1,
-		offerTiles: [],
-		requestTiles: [],
-		offerCash: 10,
-		requestCash: 5,
-		offerCards: 0,
-		requestCards: 0,
+		transfers: [
+			{ from: 0, to: 1, kind: 'tile', tile: 1 },
+			{ from: 0, to: 2, kind: 'cash', cash: 50 },
+			{ from: 1, to: 0, kind: 'card', cards: 1 }
+		],
+		participants: [0, 1, 2],
+		accepted: [0],
 		status: 'open',
-		createdAt: '2026-01-01T00:00:00Z',
-		...overrides
+		createdAt: '2026-01-01T00:00:00Z'
 	};
 }
 
-// Old snapshots may carry null instead of [] for empty tile lists.
-const nullTiles = { offerTiles: null, requestTiles: null } as unknown as Partial<TradeOffer>;
-
 describe('TradeDetails', () => {
-	it('renders an offer with null tile lists without a TypeError and shows the cash chips', () => {
-		expect(() => {
-			render(TradeDetails, { game: game(), trade: trade(nullTiles) });
-		}).not.toThrow();
+	it('groups the transfers by giver and names every recipient', () => {
+		render(TradeDetails, { game: game(), trade: offer() });
 
-		expect(screen.getByText('Anton gibt')).toBeInTheDocument();
-		expect(screen.getByText('Berta gibt')).toBeInTheDocument();
-		expect(screen.getByText('10 GE')).toBeInTheDocument();
-		expect(screen.getByText('5 GE')).toBeInTheDocument();
+		expect(screen.getByText('Anton')).toBeTruthy();
+		expect(screen.getByText('Berta')).toBeTruthy();
+		expect(screen.getByText('an Berta')).toBeTruthy();
+		expect(screen.getByText('an Cäsar')).toBeTruthy();
+		expect(screen.getByText('Zollgasse')).toBeTruthy();
+		expect(screen.getByText('50 GE')).toBeTruthy();
+		expect(screen.getByText('1 Pannenhilfe')).toBeTruthy();
 	});
 
-	it('renders empty tile lists the same way as null tile lists', () => {
-		render(TradeDetails, { game: game(), trade: trade() });
+	it('shows how many participants already agreed and who is missing', () => {
+		render(TradeDetails, { game: game(), trade: offer() });
 
-		expect(screen.getByText('10 GE')).toBeInTheDocument();
-		expect(screen.getByText('5 GE')).toBeInTheDocument();
+		expect(screen.getByText(/1 von 3 einverstanden/)).toBeTruthy();
+		expect(screen.getByText(/wartet auf Berta und Cäsar/)).toBeTruthy();
+	});
+
+	it('hides the acceptance line once the offer is closed', () => {
+		render(TradeDetails, {
+			game: game(),
+			trade: { ...offer(), status: 'accepted', accepted: [0, 1, 2] }
+		});
+
+		expect(screen.queryByText(/einverstanden/)).toBeNull();
 	});
 });
