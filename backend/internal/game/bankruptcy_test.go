@@ -141,7 +141,7 @@ func TestBankruptcyCauseForCardPayments(t *testing.T) {
 			setup: func(g *Game) {
 				g.Players[0].Cash = -1000
 			},
-			act: func(g *Game) { g.resolveLanding(0, 4, 0) }, // Einkommensteuer, 200 GE
+			act: func(g *Game) { g.resolveLanding(0, 38, 0) }, // Zusatzsteuer, 100 GE (fixed)
 		},
 		{
 			name:   "reparaturkosten",
