@@ -1,0 +1,102 @@
+name: "Bump version after merge"
+
+on:
+    pull_request_target:
+        types:
+            - closed
+        branches:
+            - main
+    workflow_dispatch:
+        inputs:
+            branch:
+                description: "Branch name to simulate (e.g. feature/test)"
+                required: true
+                default: "feature/test"
+            dry_run:
+                description: "Only print the new version; do not commit or push"
+                type: boolean
+                default: true
+
+permissions:
+    contents: write
+
+concurrency:
+    group: bump-version-main
+    cancel-in-progress: false
+
+jobs:
+    bump:
+        if: ${{ github.event_name == 'workflow_dispatch' || (github.event.pull_request.merged == true && github.event.pull_request.base.ref == 'main') }}
+        runs-on: ubuntu-latest
+        steps:
+            - name: Checkout main
+              uses: actions/checkout@v4
+              with:
+                  ref: main
+                  fetch-depth: 0
+            - name: Bump version and push
+              env:
+                  BRANCH: ${{ github.event_name == 'workflow_dispatch' && inputs.branch || github.event.pull_request.head.ref }}
+                  DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || 'false' }}
+              run: |
+                  set -euo pipefail
+
+                  case "$BRANCH" in
+                      feature/*)
+                          KIND="minor"
+                          ;;
+                      fix/*|bugfix/*)
+                          KIND="patch"
+                          ;;
+                      *)
+                          echo "Branch '$BRANCH' has no version bump rule. Version.txt stays unchanged."
+                          exit 0
+                          ;;
+                  esac
+
+                  git config user.name "github-actions[bot]"
+                  git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+                  for attempt in 1 2 3; do
+                      git fetch origin main
+                      git checkout --detach origin/main
+
+                      version="$(tr -d '[:space:]' < Version.txt)"
+                      base="${version#v}"
+                      major="${base%%.*}"
+                      rest="${base#*.}"
+                      minor="${rest%%.*}"
+                      patch="${rest#*.}"
+
+                      if ! [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+                          echo "Version.txt must contain a version like v1.2.3, got '$version'." >&2
+                          exit 1
+                      fi
+
+                      if [[ "$KIND" == "minor" ]]; then
+                          minor=$((minor + 1))
+                          patch=0
+                      else
+                          patch=$((patch + 1))
+                      fi
+
+                      new_version="v${major}.${minor}.${patch}"
+                      if [[ "${DRY_RUN:-false}" == "true" ]]; then
+                          echo "Dry run for branch '$BRANCH': $version -> $new_version. Nothing committed."
+                          exit 0
+                      fi
+                      echo "$new_version" > Version.txt
+                      git add Version.txt
+                      git commit -m "bump version to $new_version"
+
+                      if git push origin HEAD:main; then
+                          echo "Pushed $new_version for branch '$BRANCH'."
+                          exit 0
+                      fi
+
+                      echo "Push rejected, retrying with the latest main (attempt $attempt/3)."
+                      sleep 3
+                  done
+
+                  echo "Could not push the version bump after 3 attempts." >&2
+                  exit 1
