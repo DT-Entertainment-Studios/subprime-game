@@ -465,13 +465,14 @@ the client shows. There are no silent fallbacks.
   transfers — tiles, cash and/or workshop passes — each with a giver and a recipient.
   The proposer must take part; every player that gives or receives something is a
   participant. Cash may be split across several recipients (e.g. 100 GE to B and 50 GE
-  to C).
+  to C), but a payer has at most one cash position per recipient.
 - Every offer is shown in a large, centered trade window with its full contents, one
   block per giver and the chosen recipient of each object. New offers also appear as a
   dismissible popup on every client. All participants must agree before the server
   applies the transfers **atomically**; a single decline ends the offer, and the
   proposer withdrawing counts as a decline. Popups and the trade window show how many
-  participants have accepted and who is still missing.
+  participants have accepted and who is still missing. The event log names every
+  transferred asset, its giver and its recipient once the trade is accepted.
 - **Counter-proposals** may come from any participant. A counter carries the id of the
   offer it replaces, which the server marks as countered; it takes over the participants
   (and may change them), is prefilled with the current transfers and needs the agreement
