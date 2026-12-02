@@ -3,18 +3,19 @@ package game
 import (
 	"bytes"
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
-// assertEmptyTileSlices verifies that a marshalled trade carries both tile
-// lists as empty JSON arrays rather than null, which used to crash clients.
-func assertEmptyTileSlices(t *testing.T, label string, offer TradeOffer) {
+// assertTradeArrays verifies that a marshalled trade carries its transfer and
+// participant lists as JSON arrays rather than null, which used to crash clients.
+func assertTradeArrays(t *testing.T, label string, offer TradeOffer) {
 	t.Helper()
 	data, err := json.Marshal(offer)
 	if err != nil {
 		t.Fatalf("json.Marshal(%s) error = %v", label, err)
 	}
-	for _, field := range []string{`"offerTiles":[]`, `"requestTiles":[]`} {
+	for _, field := range []string{`"transfers":[`, `"participants":[`, `"accepted":[`} {
 		if !bytes.Contains(data, []byte(field)) {
 			t.Errorf("%s missing %s in %s", label, field, data)
 		}
@@ -24,9 +25,9 @@ func assertEmptyTileSlices(t *testing.T, label string, offer TradeOffer) {
 	}
 }
 
-func TestTradeEmptyTileListsSerializeAsArrays(t *testing.T) {
+func TestTradeListsSerializeAsArrays(t *testing.T) {
 	g, _ := newTestGame(t, 2)
-	id, err := g.ProposeTrade(0, TradeInput{To: 1, OfferCash: 10})
+	id, err := g.ProposeTrade(0, TradeInput{Transfers: []TradeTransfer{tradeCash(0, 1, 10)}})
 	if err != nil {
 		t.Fatalf("ProposeTrade() error = %v", err)
 	}
@@ -36,7 +37,7 @@ func TestTradeEmptyTileListsSerializeAsArrays(t *testing.T) {
 			offer = *tr
 		}
 	}
-	assertEmptyTileSlices(t, "offer", offer)
+	assertTradeArrays(t, "offer", offer)
 
 	var snapshot TradeOffer
 	for _, tr := range g.State().Trades {
@@ -44,12 +45,12 @@ func TestTradeEmptyTileListsSerializeAsArrays(t *testing.T) {
 			snapshot = tr
 		}
 	}
-	assertEmptyTileSlices(t, "snapshot", snapshot)
+	assertTradeArrays(t, "snapshot", snapshot)
 }
 
 func TestTradeCashOnlyCanBeAccepted(t *testing.T) {
 	g, _ := newTestGame(t, 2)
-	id, err := g.ProposeTrade(0, TradeInput{To: 1, OfferCash: 10})
+	id, err := g.ProposeTrade(0, TradeInput{Transfers: []TradeTransfer{tradeCash(0, 1, 10)}})
 	if err != nil {
 		t.Fatalf("ProposeTrade() error = %v", err)
 	}
@@ -64,7 +65,7 @@ func TestTradeCashOnlyCanBeAccepted(t *testing.T) {
 func TestTradeWithCompletelyEmptySideCanBeAccepted(t *testing.T) {
 	g, _ := newTestGame(t, 2)
 	// Player 0 gives nothing at all; player 1 pays 5 for the privilege.
-	id, err := g.ProposeTrade(0, TradeInput{To: 1, RequestCash: 5})
+	id, err := g.ProposeTrade(0, TradeInput{Transfers: []TradeTransfer{tradeCash(1, 0, 5)}})
 	if err != nil {
 		t.Fatalf("ProposeTrade() error = %v", err)
 	}
@@ -76,13 +77,16 @@ func TestTradeWithCompletelyEmptySideCanBeAccepted(t *testing.T) {
 	}
 }
 
-func TestTradeCounterWithEmptyTileListsSerializesAsArrays(t *testing.T) {
+func TestTradeCounterListsSerializeAsArrays(t *testing.T) {
 	g, _ := newTestGame(t, 2)
-	id, err := g.ProposeTrade(0, TradeInput{To: 1, OfferCash: 10})
+	id, err := g.ProposeTrade(0, TradeInput{Transfers: []TradeTransfer{tradeCash(0, 1, 10)}})
 	if err != nil {
 		t.Fatalf("ProposeTrade() error = %v", err)
 	}
-	counterID, err := g.ProposeTrade(1, TradeInput{To: 0, RequestCash: 10, CounterTo: id})
+	counterID, err := g.ProposeTrade(1, TradeInput{
+		Transfers: []TradeTransfer{tradeCash(0, 1, 15)},
+		CounterTo: id,
+	})
 	if err != nil {
 		t.Fatalf("ProposeTrade() counter error = %v", err)
 	}
@@ -92,5 +96,49 @@ func TestTradeCounterWithEmptyTileListsSerializesAsArrays(t *testing.T) {
 			counter = tr
 		}
 	}
-	assertEmptyTileSlices(t, "counter", counter)
+	assertTradeArrays(t, "counter", counter)
+}
+
+func TestProposerCanWithdrawTrade(t *testing.T) {
+	g, _ := newTestGame(t, 2)
+	id, err := g.ProposeTrade(0, TradeInput{Transfers: []TradeTransfer{tradeCash(0, 1, 10)}})
+	if err != nil {
+		t.Fatalf("ProposeTrade() error = %v", err)
+	}
+	if err := g.RespondTrade(0, id, false); err != nil {
+		t.Fatalf("RespondTrade() withdraw error = %v", err)
+	}
+	if g.openTradeByID(id) != nil {
+		t.Error("offer is still open after the proposer withdrew it")
+	}
+	e := lastEvent(g, "trade")
+	if e == nil || !strings.Contains(e.Text, "zieht den Handelsvorschlag zurück") {
+		t.Errorf("withdraw event = %+v, want the withdrawal notice", e)
+	}
+}
+
+func TestTradeAcceptLogsTransferredAssets(t *testing.T) {
+	g, _ := newTestGame(t, 2)
+	g.Tiles[1].Owner = 0
+	g.Players[0].JailCards = []string{"chance-jail-free"}
+	id, err := g.ProposeTrade(0, TradeInput{Transfers: []TradeTransfer{
+		tradeTile(0, 1, 1),
+		tradeCash(1, 0, 25),
+		tradeCard(0, 1),
+	}})
+	if err != nil {
+		t.Fatalf("ProposeTrade() error = %v", err)
+	}
+	if err := g.RespondTrade(1, id, true); err != nil {
+		t.Fatalf("RespondTrade() error = %v", err)
+	}
+	e := lastEvent(g, "trade")
+	if e == nil {
+		t.Fatal("no trade event after acceptance")
+	}
+	for _, want := range []string{"Zollgasse", "25 GE", "1 Pannenhilfe", "an B"} {
+		if !strings.Contains(e.Text, want) {
+			t.Errorf("trade event %q does not mention %q", e.Text, want)
+		}
+	}
 }

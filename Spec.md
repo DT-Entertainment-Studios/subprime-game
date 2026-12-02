@@ -237,9 +237,9 @@ positive `amount`. The loader refuses to start on an invalid catalog.
 - **Tile state** (per game): owner (player id or nil), house count (0–4, 5 = hotel),
   mortgaged flag.
 - **Auction**: tile, current bid, current bidder, ends-at timestamp, bid history.
-- **Trade offer**: proposer, receiver, offered/requested tiles, cash and workshop
-  passes, status (open · accepted · declined · lapsed · countered) A counter-proposal
-  replaces the offer it references).
+- **Trade offer**: proposer, list of directed transfers (giver, recipient, tile/cash/
+  workshop passes), participant set, accepted set, status (open · accepted · declined ·
+  lapsed · countered). A counter-proposal replaces the offer it references.
 - **Bank**: the neutral party of the game — receives taxes, card payments, purchase
   prices, building costs and fines; pays out Los salary, card rewards, hotel/house
   refunds. No money limit.
@@ -326,7 +326,8 @@ Each turn is a sequence of phases driven by the server:
 1. **Pre-turn (open window)** — the active player may build houses/hotels (4.6) and
    propose or answer trades (4.8) *before* rolling. Other players may propose trades to
    each other at any time, but a trade involving the active player must be answered
-   before that player rolls; an unanswered offer lapses at the roll.
+   before that player rolls; an unanswered offer lapses at the roll. This applies to
+   every participant of a multi-player trade, not only a single counterpart.
 2. **Roll** — the player rolls two dice (server-side, seeded from the system CSPRNG).
    Three doubles in a row send the player to jail; doubles grant another turn.
 3. **Move and land** — the player moves and the landing tile is resolved (4.5, 4.7,
@@ -457,14 +458,27 @@ the client shows. There are no silent fallbacks.
 ### 4.8 Trading
 
 - Trading is allowed and happens **before rolling** (Subprime rule): the active player
-  may trade in their pre-turn window; other players may trade with each other at any
-  time.
-- A player proposes a trade (tiles, cash and/or workshop passes in both directions);
-  the other player accepts, declines, or counter-proposes — a counter-proposal carries
-  the id of the offer it replaces, which the server then marks as countered so exactly
-  one offer between two players is open at a time. Accepted trades are applied by the
-  server atomically (ownership transfer plus cash transfer). All clients show every new
-  offer as a dismissible popup with its full contents and whether they take part in it.
+  may trade in their pre-turn window (or before the jail roll); other players may trade
+  with each other at any time. A trade that involves the active player is only possible
+  in that window.
+- **Any number of players can trade at once.** A proposal is a list of directed
+  transfers — tiles, cash and/or workshop passes — each with a giver and a recipient.
+  The proposer must take part; every player that gives or receives something is a
+  participant. Cash may be split across several recipients (e.g. 100 GE to B and 50 GE
+  to C), but a payer has at most one cash position per recipient.
+- Every offer is shown in a large, centered trade window with its full contents, one
+  block per giver and the chosen recipient of each object. New offers also appear as a
+  dismissible popup on every client. All participants must agree before the server
+  applies the transfers **atomically**; a single decline ends the offer, and the
+  proposer withdrawing counts as a decline. Popups and the trade window show how many
+  participants have accepted and who is still missing. The event log names every
+  transferred asset, its giver and its recipient once the trade is accepted.
+- **Counter-proposals** may come from any participant. A counter carries the id of the
+  offer it replaces, which the server marks as countered; it takes over the participants
+  (and may change them), is prefilled with the current transfers and needs the agreement
+  of every other participant again. At most one open offer exists per set of participants.
+- Open offers lapse when a participant rolls (or takes the jail roll), goes bankrupt, or
+  the game ends.
 - **Only unbuilt properties can be traded.** A property with houses or a hotel must have
   its buildings sold back to the bank first (classic rule).
 - The **get-out-of-jail card is tradable** like a property: it is offered in the trade
@@ -475,11 +489,11 @@ the client shows. There are no silent fallbacks.
   expected value is obviously negative for one party.
 - The game offers no assistance in judging a trade and never warns about one. Later
   versions may add an AI decider that flags suspect trades (section 8).
-- **Debt**: a trade may only involve cash that both players actually have at the moment.
-  The server rejects a trade whose cash leg either player cannot cover; a player who is
-  already in debt cannot pay cash but may receive cash or trade properties. A player who
-  cannot pay a rent, tax, card payment, or fine does not go bankrupt immediately — see the
-  debt rules in 4.10.
+- **Debt**: a trade may only involve cash that each payer actually has at the moment.
+  The server rejects a trade whose cash legs a payer cannot cover (all cash transfers of
+  one payer are summed); a player who is already in debt cannot pay cash but may receive
+  cash or trade properties. A player who cannot pay a rent, tax, card payment, or fine
+  does not go bankrupt immediately — see the debt rules in 4.10.
 
 ### 4.9 Cards
 
@@ -668,8 +682,8 @@ The following are fixed for v1.0 and shown in the lobby:
 ## 5. AI
 
 None in v1.0. The Krumme-Deals judging is explicitly postponed; the game engine keeps
-the trade data (offered tiles, cash, expected-value inputs) in a shape that a later AI
-decider can consume, but v1.0 makes no AI calls.
+the trade data (directed transfers, participants, expected-value inputs) in a shape that
+a later AI decider can consume, but v1.0 makes no AI calls.
 
 ## 6. Technology Stack
 
@@ -890,8 +904,9 @@ Why each open point was resolved the way it was.
 - **Q3 — Utility share**: the property owner collects 100 % of the rent and then pays
   10 % of the collected rent to the utility owner (option 2). The tenant pays only the
   rent.
-- **Q4 — Trading**: an in-game trade flow exists in v1.0 (tiles and cash both ways,
-  accepted by the other player, before rolling) with **no judging and no warnings**.
+- **Q4 — Trading**: an in-game trade flow exists in v1.0 (any number of players, directed
+  transfers of tiles, cash and workshop passes, all participants must agree, before
+  rolling) with **no judging and no warnings**.
 - **Q5 — Multiplayer**: online rooms. A host creates a room, others join with a
   6-letter code or a shareable link, 2–8 players plus spectators, real-time over
   WebSocket.

@@ -434,9 +434,9 @@ func (g *Game) advanceTurn() {
 func (g *Game) lapseTrades(player int) {
 	for i := range g.Trades {
 		t := g.Trades[i]
-		if t.Status == TradeOpen && (t.From == player || t.To == player) {
+		if t.Status == TradeOpen && g.isParticipant(t, player) {
 			t.Status = TradeLapsed
-			g.logf("trade_lapsed", player, 0, "Das Handelsangebot mit %s ist mit dem Würfeln verfallen.", g.Players[t.From].Name)
+			g.logf("trade_lapsed", player, 0, "Das Handelsangebot mit %s ist mit dem Würfeln verfallen.", g.joinNames(g.others(t.Participants, player)))
 		}
 	}
 }

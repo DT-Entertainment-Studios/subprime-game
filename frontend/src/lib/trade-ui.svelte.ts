@@ -1,10 +1,15 @@
 // Shared trade UI state: popups and the trade panel talk to each other.
 
 class TradeUI {
-	/** Whether the "Handel" details panel is opened. */
+	/** Whether the centered trade modal is open. */
 	panelOpen = $state(false);
 	/** Id of an open offer the trade panel should prefill as counter-offer. */
 	counterRespond = $state<string | null>(null);
+
+	/** Opens the trade modal with an empty form. */
+	openPanel(): void {
+		this.panelOpen = true;
+	}
 
 	/**
 	 * Requests the trade panel to open and prefill a counter-offer for the

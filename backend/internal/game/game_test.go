@@ -3,6 +3,7 @@ package game
 import (
 	"fmt"
 	"math/rand"
+	"slices"
 	"testing"
 	"time"
 
@@ -806,7 +807,10 @@ func TestForfeitConsumesExtraTurn(t *testing.T) {
 
 func TestForfeitLapsesTrades(t *testing.T) {
 	g, _ := newTestGame(t, 3)
-	if _, err := g.ProposeTrade(0, TradeInput{To: 1, OfferCash: 10, RequestCash: 5}); err != nil {
+	if _, err := g.ProposeTrade(0, TradeInput{Transfers: []TradeTransfer{
+		tradeCash(0, 1, 10),
+		tradeCash(1, 0, 5),
+	}}); err != nil {
 		t.Fatalf("ProposeTrade() error = %v", err)
 	}
 	if err := g.Forfeit(0); err != nil {
@@ -1079,13 +1083,26 @@ func TestRentInJailPaysNothing(t *testing.T) {
 	}
 }
 
+func tradeTile(from, to, tile int) TradeTransfer {
+	return TradeTransfer{From: from, To: to, Kind: TradeTile, Tile: tile}
+}
+
+func tradeCash(from, to, amount int) TradeTransfer {
+	return TradeTransfer{From: from, To: to, Kind: TradeCash, Cash: amount}
+}
+
+func tradeCard(from, to int) TradeTransfer {
+	return TradeTransfer{From: from, To: to, Kind: TradeCard, Cards: 1}
+}
+
 func TestTradeAccept(t *testing.T) {
 	g, _ := newTestGame(t, 2)
 	g.Tiles[1].Owner = 0
 	g.Tiles[5].Owner = 1
-	id, err := g.ProposeTrade(0, TradeInput{
-		To: 1, OfferTiles: []int{1}, RequestTiles: []int{5}, OfferCash: 20, RequestCash: 10,
-	})
+	id, err := g.ProposeTrade(0, TradeInput{Transfers: []TradeTransfer{
+		tradeTile(0, 1, 1), tradeTile(1, 0, 5),
+		tradeCash(0, 1, 20), tradeCash(1, 0, 10),
+	}})
 	if err != nil {
 		t.Fatalf("ProposeTrade() error = %v", err)
 	}
@@ -1100,20 +1117,146 @@ func TestTradeAccept(t *testing.T) {
 	}
 }
 
+func TestTradeThreePlayers(t *testing.T) {
+	g, _ := newTestGame(t, 3)
+	g.Tiles[1].Owner = 0
+	g.Tiles[5].Owner = 1
+	g.Tiles[15].Owner = 2
+	g.Players[1].JailCards = []string{"chance-jail-free"}
+
+	id, err := g.ProposeTrade(0, TradeInput{Transfers: []TradeTransfer{
+		tradeTile(0, 1, 1),
+		tradeCash(0, 2, 50),
+		tradeCash(1, 2, 100),
+		tradeTile(2, 0, 15),
+		tradeCard(1, 0),
+	}})
+	if err != nil {
+		t.Fatalf("ProposeTrade() error = %v", err)
+	}
+	offer := g.openTradeByID(id)
+	if offer == nil {
+		t.Fatal("offer is not open")
+	}
+	if !slices.Equal(offer.Participants, []int{0, 1, 2}) {
+		t.Errorf("participants = %v, want [0 1 2]", offer.Participants)
+	}
+
+	// A single acceptance must not move anything.
+	if err := g.RespondTrade(1, id, true); err != nil {
+		t.Fatalf("RespondTrade(1) error = %v", err)
+	}
+	if g.Tiles[1].Owner != 0 || g.Players[0].Cash != 1500 {
+		t.Fatal("trade was applied before every participant accepted")
+	}
+
+	if err := g.RespondTrade(2, id, true); err != nil {
+		t.Fatalf("RespondTrade(2) error = %v", err)
+	}
+	if offer.Status != TradeAccepted {
+		t.Errorf("status = %q, want accepted", offer.Status)
+	}
+	if g.Tiles[1].Owner != 1 || g.Tiles[5].Owner != 1 || g.Tiles[15].Owner != 0 {
+		t.Errorf("tiles = %d/%d/%d, want 1/1/0", g.Tiles[1].Owner, g.Tiles[5].Owner, g.Tiles[15].Owner)
+	}
+	if g.Players[0].Cash != 1450 || g.Players[1].Cash != 1400 || g.Players[2].Cash != 1650 {
+		t.Errorf("cash = %d/%d/%d, want 1450/1400/1650", g.Players[0].Cash, g.Players[1].Cash, g.Players[2].Cash)
+	}
+	if len(g.Players[0].JailCards) != 1 || len(g.Players[1].JailCards) != 0 {
+		t.Errorf("cards = %d/%d, want 1/0", len(g.Players[0].JailCards), len(g.Players[1].JailCards))
+	}
+	for seat := range g.Players {
+		if g.Players[seat].Stats.Trades != 1 {
+			t.Errorf("player %d trades = %d, want 1", seat, g.Players[seat].Stats.Trades)
+		}
+	}
+}
+
+func TestTradeDeclineByOneParticipant(t *testing.T) {
+	g, _ := newTestGame(t, 3)
+	g.Tiles[1].Owner = 0
+	id, err := g.ProposeTrade(0, TradeInput{Transfers: []TradeTransfer{
+		tradeTile(0, 1, 1),
+		tradeCash(1, 2, 10),
+		tradeCash(2, 0, 20),
+	}})
+	if err != nil {
+		t.Fatalf("ProposeTrade() error = %v", err)
+	}
+	if err := g.RespondTrade(1, id, true); err != nil {
+		t.Fatalf("RespondTrade(1) error = %v", err)
+	}
+	if err := g.RespondTrade(2, id, false); err != nil {
+		t.Fatalf("RespondTrade(2) error = %v", err)
+	}
+	if g.openTradeByID(id) != nil {
+		t.Error("offer is still open after a decline")
+	}
+	if g.Tiles[1].Owner != 0 {
+		t.Errorf("tile owner = %d, want 0", g.Tiles[1].Owner)
+	}
+}
+
 func TestTradeRejectsBuiltTile(t *testing.T) {
 	g, _ := newTestGame(t, 2)
 	g.Tiles[1].Owner = 0
 	g.Tiles[3].Owner = 0
 	g.Tiles[1].Houses = 1
-	if _, err := g.ProposeTrade(0, TradeInput{To: 1, OfferTiles: []int{1}}); err == nil {
+	if _, err := g.ProposeTrade(0, TradeInput{Transfers: []TradeTransfer{tradeTile(0, 1, 1)}}); err == nil {
 		t.Error("ProposeTrade() = nil, want error for built tile")
+	}
+}
+
+func TestTradeRejectsOverspending(t *testing.T) {
+	g, _ := newTestGame(t, 3)
+	g.Players[0].Cash = 150
+	if _, err := g.ProposeTrade(0, TradeInput{Transfers: []TradeTransfer{
+		tradeCash(0, 1, 100),
+		tradeCash(0, 2, 100),
+	}}); err == nil {
+		t.Error("ProposeTrade() = nil, want error for cash over the payer's balance")
+	}
+}
+
+func TestTradeRejectsDuplicateTile(t *testing.T) {
+	g, _ := newTestGame(t, 2)
+	g.Tiles[1].Owner = 0
+	if _, err := g.ProposeTrade(0, TradeInput{Transfers: []TradeTransfer{
+		tradeTile(0, 1, 1),
+		tradeTile(0, 1, 1),
+	}}); err == nil {
+		t.Error("ProposeTrade() = nil, want error for a duplicated tile")
+	}
+}
+
+func TestTradeRequiresProposerParticipant(t *testing.T) {
+	g, _ := newTestGame(t, 3)
+	g.Tiles[1].Owner = 0
+	if _, err := g.ProposeTrade(2, TradeInput{Transfers: []TradeTransfer{tradeTile(0, 1, 1)}}); err == nil {
+		t.Error("ProposeTrade() = nil, want error when the proposer is not part of the deal")
+	}
+}
+
+func TestTradePendingWithSameParticipants(t *testing.T) {
+	g, _ := newTestGame(t, 3)
+	if _, err := g.ProposeTrade(0, TradeInput{Transfers: []TradeTransfer{tradeCash(0, 1, 10)}}); err != nil {
+		t.Fatalf("ProposeTrade() error = %v", err)
+	}
+	if _, err := g.ProposeTrade(1, TradeInput{Transfers: []TradeTransfer{
+		tradeCash(1, 0, 5),
+		tradeCash(0, 1, 5),
+	}}); err == nil {
+		t.Error("ProposeTrade() = nil, want error for a second offer among the same players")
 	}
 }
 
 func TestTradeLapsesOnRoll(t *testing.T) {
 	g, _ := newTestGame(t, 2)
 	g.Tiles[5].Owner = 1
-	id, err := g.ProposeTrade(0, TradeInput{To: 1, RequestTiles: []int{5}, OfferCash: 10})
+	id, err := g.ProposeTrade(0, TradeInput{Transfers: []TradeTransfer{
+		tradeTile(1, 0, 5),
+		tradeCash(0, 1, 10),
+	}})
 	if err != nil {
 		t.Fatalf("ProposeTrade() error = %v", err)
 	}
@@ -1137,7 +1280,9 @@ func TestTradeAllowedWhileInJail(t *testing.T) {
 	g.TurnPhase = TurnAwaitingJail
 
 	// The jailed active player may propose a trade before the jail roll.
-	id, err := g.ProposeTrade(0, TradeInput{To: 1, OfferTiles: []int{1}, RequestTiles: []int{5}})
+	id, err := g.ProposeTrade(0, TradeInput{Transfers: []TradeTransfer{
+		tradeTile(0, 1, 1), tradeTile(1, 0, 5),
+	}})
 	if err != nil {
 		t.Fatalf("ProposeTrade() in jail error = %v", err)
 	}
@@ -1159,7 +1304,10 @@ func TestTradeLapsesOnJailRoll(t *testing.T) {
 	g.Players[0].InJail = true
 	g.Players[0].Position = 10
 	g.TurnPhase = TurnAwaitingJail
-	id, err := g.ProposeTrade(0, TradeInput{To: 1, RequestTiles: []int{5}, OfferCash: 10})
+	id, err := g.ProposeTrade(0, TradeInput{Transfers: []TradeTransfer{
+		tradeTile(1, 0, 5),
+		tradeCash(0, 1, 10),
+	}})
 	if err != nil {
 		t.Fatalf("ProposeTrade() error = %v", err)
 	}
@@ -1178,14 +1326,16 @@ func TestTradeCounterSupersedesOffer(t *testing.T) {
 	g, _ := newTestGame(t, 2)
 	g.Tiles[1].Owner = 0
 	g.Tiles[5].Owner = 1
-	id, err := g.ProposeTrade(0, TradeInput{To: 1, OfferTiles: []int{1}, RequestTiles: []int{5}, OfferCash: 20})
+	id, err := g.ProposeTrade(0, TradeInput{Transfers: []TradeTransfer{
+		tradeTile(0, 1, 1), tradeTile(1, 0, 5), tradeCash(0, 1, 20),
+	}})
 	if err != nil {
 		t.Fatalf("ProposeTrade() error = %v", err)
 	}
-	// The recipient counters with the sides swapped.
-	counterID, err := g.ProposeTrade(1, TradeInput{
-		To: 0, OfferTiles: []int{5}, RequestTiles: []int{1}, RequestCash: 20, CounterTo: id,
-	})
+	// The recipient counters with all transfers reversed.
+	counterID, err := g.ProposeTrade(1, TradeInput{Transfers: []TradeTransfer{
+		tradeTile(1, 0, 5), tradeTile(0, 1, 1), tradeCash(1, 0, 20),
+	}, CounterTo: id})
 	if err != nil {
 		t.Fatalf("ProposeTrade() counter error = %v", err)
 	}
@@ -1205,20 +1355,88 @@ func TestTradeCounterSupersedesOffer(t *testing.T) {
 	}
 }
 
+func TestTradeCounterByParticipant(t *testing.T) {
+	g, _ := newTestGame(t, 3)
+	g.Tiles[1].Owner = 0
+	g.Tiles[5].Owner = 1
+	id, err := g.ProposeTrade(0, TradeInput{Transfers: []TradeTransfer{
+		tradeTile(0, 1, 1), tradeTile(1, 0, 5), tradeCash(2, 0, 10),
+	}})
+	if err != nil {
+		t.Fatalf("ProposeTrade() error = %v", err)
+	}
+	counterID, err := g.ProposeTrade(1, TradeInput{Transfers: []TradeTransfer{
+		tradeTile(1, 0, 5), tradeTile(0, 1, 1), tradeCash(0, 2, 20),
+	}, CounterTo: id})
+	if err != nil {
+		t.Fatalf("counter by participant error = %v", err)
+	}
+	// Everyone but the countering player has to agree again.
+	if err := g.RespondTrade(0, counterID, true); err != nil {
+		t.Fatalf("RespondTrade(0) error = %v", err)
+	}
+	if err := g.RespondTrade(2, counterID, true); err != nil {
+		t.Fatalf("RespondTrade(2) error = %v", err)
+	}
+	for _, tr := range g.Trades {
+		if tr.ID == counterID && tr.Status != TradeAccepted {
+			t.Errorf("counter status = %q, want accepted", tr.Status)
+		}
+	}
+}
+
+func TestTradeCounterMayChangeParticipants(t *testing.T) {
+	g, _ := newTestGame(t, 3)
+	g.Tiles[1].Owner = 0
+	g.Tiles[5].Owner = 1
+	id, err := g.ProposeTrade(0, TradeInput{Transfers: []TradeTransfer{
+		tradeTile(0, 1, 1), tradeTile(1, 0, 5), tradeCash(2, 0, 10),
+	}})
+	if err != nil {
+		t.Fatalf("ProposeTrade() error = %v", err)
+	}
+	// The counter drops the third player and only involves the two owners.
+	counterID, err := g.ProposeTrade(1, TradeInput{Transfers: []TradeTransfer{
+		tradeTile(1, 0, 5), tradeTile(0, 1, 1),
+	}, CounterTo: id})
+	if err != nil {
+		t.Fatalf("ProposeTrade() counter error = %v", err)
+	}
+	offer := g.openTradeByID(counterID)
+	if offer == nil || !slices.Equal(offer.Participants, []int{0, 1}) {
+		t.Fatalf("counter = %+v, want participants [0 1]", offer)
+	}
+	if err := g.RespondTrade(2, counterID, true); err == nil {
+		t.Error("RespondTrade() by a dropped participant = nil, want error")
+	}
+	if err := g.RespondTrade(0, counterID, true); err != nil {
+		t.Fatalf("RespondTrade(0) error = %v", err)
+	}
+	if offer.Status != TradeAccepted {
+		t.Errorf("status = %q, want accepted", offer.Status)
+	}
+}
+
 func TestTradeCounterRejectsForeignOffer(t *testing.T) {
 	g, _ := newTestGame(t, 3)
 	g.Tiles[1].Owner = 0
 	g.Tiles[5].Owner = 1
-	id, err := g.ProposeTrade(0, TradeInput{To: 1, OfferTiles: []int{1}, RequestTiles: []int{5}})
+	id, err := g.ProposeTrade(0, TradeInput{Transfers: []TradeTransfer{
+		tradeTile(0, 1, 1), tradeTile(1, 0, 5),
+	}})
 	if err != nil {
 		t.Fatalf("ProposeTrade() error = %v", err)
 	}
 	// A third player may not counter an offer he is not part of.
-	if _, err := g.ProposeTrade(2, TradeInput{To: 1, RequestCash: 1, CounterTo: id}); err == nil {
+	if _, err := g.ProposeTrade(2, TradeInput{Transfers: []TradeTransfer{
+		tradeCash(1, 2, 1),
+	}, CounterTo: id}); err == nil {
 		t.Error("ProposeTrade() counter by third player = nil, want error")
 	}
 	// An unknown counter id must not touch the open offer.
-	if _, err := g.ProposeTrade(1, TradeInput{To: 0, RequestCash: 1, CounterTo: "missing"}); err == nil {
+	if _, err := g.ProposeTrade(1, TradeInput{Transfers: []TradeTransfer{
+		tradeCash(0, 1, 1),
+	}, CounterTo: "missing"}); err == nil {
 		t.Error("ProposeTrade() counter with unknown id = nil, want error")
 	}
 	for _, tr := range g.Trades {

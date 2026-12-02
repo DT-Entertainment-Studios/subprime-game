@@ -876,7 +876,9 @@ func TestAutopilotIncomingTradeStops(t *testing.T) {
 	enableAutopilot(t, g, 0, AutopilotSettings{BuyAlways: true})
 	enableAutopilot(t, g, 1, AutopilotSettings{BuyAlways: true})
 
-	if _, err := g.ProposeTrade(1, TradeInput{To: 0, OfferCash: 10}); err != nil {
+	if _, err := g.ProposeTrade(1, TradeInput{Transfers: []TradeTransfer{
+		tradeCash(1, 0, 10),
+	}}); err != nil {
 		t.Fatalf("ProposeTrade() error = %v", err)
 	}
 	if g.Players[0].Autopilot.Enabled {
