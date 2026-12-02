@@ -181,7 +181,16 @@
 	}
 
 	function addCashRow(from: number): void {
-		cashRows = [...cashRows, { id: nextCashId++, from, to: defaultRecipient(from), amount: 0 }];
+		const to = availableCashRecipients(from)[0]?.seat;
+		if (to === undefined) return;
+		cashRows = [...cashRows, { id: nextCashId++, from, to, amount: 0 }];
+	}
+
+	/** Cash recipients not already used by another cash row of this payer. */
+	function availableCashRecipients(from: number, exceptRow = -1): Player[] {
+		return recipients(from).filter(
+			(player) => !cashRows.some((row) => row.from === from && row.to === player.seat && row.id !== exceptRow)
+		);
 	}
 
 	function removeCashRow(id: number): void {
@@ -242,9 +251,13 @@
 					}
 					break;
 				}
-				case 'cash':
-					cashRows = [...cashRows, { id: nextCashId++, from: transfer.from, to: transfer.to, amount: Math.max(0, transfer.cash ?? 0) }];
+				case 'cash': {
+					const amount = Math.max(0, transfer.cash ?? 0);
+					const existing = cashRows.find((row) => row.from === transfer.from && row.to === transfer.to);
+					if (existing) existing.amount += amount;
+					else cashRows = [...cashRows, { id: nextCashId++, from: transfer.from, to: transfer.to, amount }];
 					break;
+				}
 			}
 		}
 	}
@@ -332,14 +345,19 @@
 						<TradeDetails {game} {trade} />
 						{#if trade.participants.includes(me.seat)}
 							{#if trade.from === me.seat}
-								<p class="muted waiting">Wartet auf die Zustimmung von {joinSeats(game, waitingFor(trade))}.</p>
+								<div class="row between">
+									<p class="muted waiting">Wartet auf die Zustimmung von {joinSeats(game, waitingFor(trade))}.</p>
+									<button class="plain" onclick={() => onIntent({ type: 'respond_trade', tradeId: trade.id, accept: false })}>
+										Angebot zurückziehen
+									</button>
+								</div>
 							{:else if trade.accepted.includes(me.seat)}
 								<p class="muted waiting">Du hast zugestimmt. Wartet auf {joinSeats(game, waitingFor(trade))}.</p>
 							{:else}
 								<div class="row">
-									<button class="primary" onclick={() => onIntent({ type: 'respond_trade', tradeId: trade.id, accept: true })}>Annehmen</button>
 									<button class="plain" onclick={() => onIntent({ type: 'respond_trade', tradeId: trade.id, accept: false })}>Ablehnen</button>
 									<button class="plain" onclick={() => startCounter(trade)}>Gegenangebot</button>
+									<button class="primary" onclick={() => onIntent({ type: 'respond_trade', tradeId: trade.id, accept: true })}>Annehmen</button>
 								</div>
 							{/if}
 						{:else}
@@ -521,13 +539,17 @@
 			{#if i === 0}<p class="cash-label">Bargeld</p>{/if}
 			<div class="cash-row">
 				<input
-					type="number"
-					min="0"
-					step="10"
-					max={Math.max(0, owner.cash - (cashTotals[owner.seat] ?? 0) + row.amount)}
+					type="text"
+					inputmode="numeric"
+					pattern="[0-9]*"
 					value={row.amount || ''}
 					aria-label="Bargeldbetrag von {owner.name}"
-					oninput={(e) => (row.amount = parseAmount(e.currentTarget.value))}
+					oninput={(e) => {
+						const input = e.currentTarget;
+						const amount = parseAmount(input.value);
+						row.amount = amount;
+						input.value = amount > 0 ? String(amount) : '';
+					}}
 				/>
 				<span class="to-label">an</span>
 				<select
@@ -535,7 +557,7 @@
 					value={row.to}
 					onchange={(e) => (row.to = Number(e.currentTarget.value))}
 				>
-					{#each recipients(owner.seat) as player (player.seat)}
+					{#each availableCashRecipients(owner.seat, row.id) as player (player.seat)}
 						<option value={player.seat}>{player.name}</option>
 					{/each}
 				</select>
@@ -544,7 +566,13 @@
 				</button>
 			</div>
 		{/each}
-		<button class="plain add" onclick={() => addCashRow(owner.seat)}>+ Bargeld</button>
+		<button
+			class="plain add"
+			disabled={availableCashRecipients(owner.seat).length === 0}
+			onclick={() => addCashRow(owner.seat)}
+		>
+			+ Bargeld
+		</button>
 	</div>
 {/snippet}
 

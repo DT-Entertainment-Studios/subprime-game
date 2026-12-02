@@ -158,6 +158,28 @@ func (g *Game) joinNames(seats []int) string {
 	return strings.Join(names[:len(names)-1], ", ") + " und " + names[len(names)-1]
 }
 
+// describeTransfers renders the asset movements of a trade for the event log.
+func (g *Game) describeTransfers(transfers []TradeTransfer) string {
+	parts := make([]string, 0, len(transfers))
+	for _, tr := range transfers {
+		giver := g.Players[tr.From].Name
+		recipient := g.Players[tr.To].Name
+		switch tr.Kind {
+		case TradeTile:
+			parts = append(parts, fmt.Sprintf("%s gibt %s an %s", giver, g.tile(tr.Tile).Name, recipient))
+		case TradeCash:
+			parts = append(parts, fmt.Sprintf("%s gibt %d GE an %s", giver, tr.Cash, recipient))
+		case TradeCard:
+			card := "Pannenhilfe"
+			if tr.Cards != 1 {
+				card = "Pannenhilfen"
+			}
+			parts = append(parts, fmt.Sprintf("%s gibt %d %s an %s", giver, tr.Cards, card, recipient))
+		}
+	}
+	return strings.Join(parts, ", ")
+}
+
 // validateTransfers checks every transfer against the current state and
 // returns the sorted participant set. The proposer must take part in the deal.
 func (g *Game) validateTransfers(proposer int, transfers []TradeTransfer) ([]int, error) {
@@ -300,6 +322,6 @@ func (g *Game) RespondTrade(player int, id string, accept bool) error {
 		g.Players[seat].Stats.Trades++
 	}
 	offer.Status = TradeAccepted
-	g.logf("trade", offer.From, 0, "%s einigen sich auf den Handel.", g.joinNames(offer.Participants))
+	g.logf("trade", offer.From, 0, "%s einigen sich auf den Handel: %s.", g.joinNames(offer.Participants), g.describeTransfers(offer.Transfers))
 	return nil
 }

@@ -105,7 +105,7 @@ describe('TradePanel', () => {
 			target: { value: '2' }
 		});
 
-		// Cash may be split across several recipients.
+		// Cash may be split across several recipients, but only once per person.
 		const addCash = screen.getAllByRole('button', { name: '+ Bargeld' });
 		expect(addCash).toHaveLength(3);
 		await fireEvent.click(addCash[0]);
@@ -114,9 +114,6 @@ describe('TradePanel', () => {
 		const amounts = screen.getAllByLabelText('Bargeldbetrag von Anton');
 		expect(amounts).toHaveLength(2);
 		await fireEvent.input(amounts[0], { target: { value: '100' } });
-		await fireEvent.change(screen.getAllByLabelText('Empfänger für Bargeld von Anton')[0], {
-			target: { value: '2' }
-		});
 		await fireEvent.input(amounts[1], { target: { value: '50' } });
 
 		await fireEvent.click(screen.getByRole('button', { name: 'Angebot senden' }));
@@ -127,10 +124,46 @@ describe('TradePanel', () => {
 			trade: {
 				transfers: [
 					{ from: 0, to: 2, kind: 'tile', tile: 1 },
-					{ from: 0, to: 2, kind: 'cash', cash: 100 },
-					{ from: 0, to: 1, kind: 'cash', cash: 50 }
+					{ from: 0, to: 1, kind: 'cash', cash: 100 },
+					{ from: 0, to: 2, kind: 'cash', cash: 50 }
 				]
 			}
+		});
+	});
+
+	it('adds only one cash row per recipient and sanitises the amount', async () => {
+		const onIntent = vi.fn();
+		const g = game();
+		render(TradePanel, { game: g, me: g.players[0], onIntent });
+
+		await fireEvent.click(screen.getByRole('checkbox', { name: 'Berta' }));
+		await fireEvent.click(screen.getByRole('checkbox', { name: 'Cäsar' }));
+
+		const addCash = screen.getAllByRole('button', { name: '+ Bargeld' })[0];
+		await fireEvent.click(addCash);
+		await fireEvent.click(addCash);
+
+		// Anton has exactly two partners, so a third cash row is impossible.
+		expect(addCash).toBeDisabled();
+
+		const amounts = screen.getAllByLabelText('Bargeldbetrag von Anton') as HTMLInputElement[];
+		await fireEvent.input(amounts[0], { target: { value: '-25' } });
+		expect(amounts[0].value).toBe('');
+		await fireEvent.input(amounts[0], { target: { value: '12.75' } });
+		expect(amounts[0].value).toBe('12');
+	});
+
+	it('lets the proposer withdraw their own offer', async () => {
+		const onIntent = vi.fn();
+		const g = game([openOffer()]);
+		render(TradePanel, { game: g, me: g.players[0], onIntent });
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Angebot zurückziehen' }));
+
+		expect(onIntent).toHaveBeenCalledWith({
+			type: 'respond_trade',
+			tradeId: 'trade-1',
+			accept: false
 		});
 	});
 

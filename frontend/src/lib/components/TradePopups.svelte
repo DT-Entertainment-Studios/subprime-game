@@ -72,7 +72,15 @@
 				<TradeDetails {game} {trade} />
 				{#if me && trade.participants.includes(me.seat)}
 					{#if trade.from === me.seat}
-						<p class="muted waiting">Wartet auf die Zustimmung von {joinSeats(game, waitingFor(trade))}.</p>
+						<div class="row between">
+							<p class="muted waiting">Wartet auf die Zustimmung von {joinSeats(game, waitingFor(trade))}.</p>
+							<button
+								class="plain"
+								onclick={() => onIntent({ type: 'respond_trade', tradeId: trade.id, accept: false })}
+							>
+								Zurückziehen
+							</button>
+						</div>
 					{:else if trade.accepted.includes(me.seat)}
 						<p class="muted waiting">Du hast zugestimmt. Wartet auf {joinSeats(game, waitingFor(trade))}.</p>
 					{:else}
