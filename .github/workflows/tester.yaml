@@ -1,0 +1,70 @@
+name: "test"
+
+on:
+    push:
+    workflow_dispatch:
+
+jobs:
+    test:
+        runs-on: ubuntu-latest
+        steps:
+            - name: Checkout
+              uses: actions/checkout@v7
+            - name: Create cache folder
+              run: |
+                  sudo mkdir --parents /media/saved-cache
+                  sudo chown -R "$(whoami)" /media/saved-cache
+            - name: Get cache
+              uses: actions/cache/restore@v6
+              with:
+                  path: /media/saved-cache
+                  key: subprime-game-build-cache-${{ github.run_id }}
+                  restore-keys: subprime-game-build-cache
+            - name: Import cache
+              run: |
+                  if (ls /media/saved-cache/*.tar.zst); then
+                      docker run --pull always --rm \
+                          --volume "/media/saved-cache:/media/saved-cache" \
+                          --volume "subprime-game-build-cache:/media/build-cache" \
+                          --workdir /media \
+                          madebytimo/scripts \
+                          compress.sh --decompress /media/saved-cache/*.tar.zst
+                      rm /media/saved-cache/*.tar.zst
+                  fi
+            - name: Set secrets and variables
+              run: |
+                  mkdir data-local
+                  echo "latest_version=$(git describe --tags --abbrev=0)" >> "$GITHUB_ENV"
+                  echo "version=$(cat Version.txt)" >> "$GITHUB_ENV"
+                  if [[ -n '${{ secrets.UNITY_LICENSE_FILE }}' ]]; then
+                      echo '${{ secrets.UNITY_LICENSE_FILE }}' > data-local/unity-license.ulf
+                  fi
+                  if [[ -n '${{ secrets.DOCKER_REGISTRY_USERNAME }}' ]]; then
+                      echo ${{ secrets.DOCKER_REGISTRY_PASSWORD }} | \
+                      docker login --username ${{ secrets.DOCKER_REGISTRY_USERNAME }} \
+                      --password-stdin ${{ secrets.DOCKER_REGISTRY_URL }}
+                  fi
+            - name: Test
+              run: tester/test.sh
+            - name: Export cache
+              run: |
+                  docker run --pull always --rm \
+                      --volume "/media/saved-cache:/media/saved-cache" \
+                      --volume "subprime-game-build-cache:/media/build-cache" \
+                      madebytimo/scripts \
+                      compress.sh --fast --output /media/saved-cache/build-cache /media/build-cache
+                  sudo chown -R "$(whoami)" /media/saved-cache
+            - name: Delete old caches
+              env:
+                GH_TOKEN: ${{ github.token }}
+              run: |
+                  for CACHE in $(gh cache list --key Factory-build-cache --ref "${GITHUB_REF}" \
+                      | cut --fields 1); do
+                      echo "Deleting cache \"$CACHE\"."
+                      gh cache delete "$CACHE"
+                  done
+            - name: Set cache
+              uses: actions/cache/save@v6
+              with:
+                  path: /media/saved-cache
+                  key: subprime-game-build-cache-${{ github.run_id }}

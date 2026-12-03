@@ -44,7 +44,8 @@ function devIdentity(): Plugin {
 export default defineConfig(({ mode }) => {
 	// VITE_API_PROXY lets the hot-reload stack (make dev) point the /api proxy
 	// at the caddy service instead of localhost, see the proxy below.
-	const env = loadEnv(mode, '.', 'VITE_');
+	const env = loadEnv(mode, false, ['BUILDER_OUTPUT_DIR']);
+	const buildDir = env.BUILDER_OUTPUT_DIR;
 
 	return {
 		plugins: [
@@ -59,7 +60,10 @@ export default defineConfig(({ mode }) => {
 				// Static SPA: the Go backend serves the built assets and falls back to
 				// index.html for all unknown routes (Spec.md §6), so the client-side
 				// router owns every path.
-				adapter: adapter({ fallback: 'index.html' })
+				adapter: adapter({
+					fallback: 'index.html',
+					...(buildDir ? { pages: buildDir, assets: buildDir } : {})
+				})
 			})
 		],
 
