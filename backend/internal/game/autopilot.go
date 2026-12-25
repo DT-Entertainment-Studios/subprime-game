@@ -272,6 +272,16 @@ func (g *Game) autopilotJail() bool {
 		text := fmt.Sprintf("%s schaltet den Autopilot aus: keine ausführbare Werkstatt-Option.", p.Name)
 		return g.stopAutopilot(g.Current, AutopilotStopJail, text)
 	}
+	if p.JailAttempts >= 3 && p.Autopilot.Jail == AutopilotJailRoll {
+		option := JailOptionPay
+		if len(p.JailCards) > 0 {
+			option = JailOptionCard
+		}
+		if err := g.JailOption(g.Current, option); err != nil {
+			return off()
+		}
+		return true
+	}
 	switch p.Autopilot.Jail {
 	case AutopilotJailPay:
 		switch {

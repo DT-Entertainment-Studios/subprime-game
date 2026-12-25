@@ -1,6 +1,7 @@
 <script lang="ts">
 	import type { GameState, Intent, Player, TradeOffer } from '#lib/types';
 	import { tradeUI } from '#lib/trade-ui.svelte';
+	import { isPreFirstRoll } from '#lib/format';
 	import { joinSeats } from '#lib/trade';
 	import TradeDetails from './TradeDetails.svelte';
 	import IconArrowsExchange from '@tabler/icons-svelte/icons/arrows-exchange';
@@ -21,6 +22,7 @@
 	let seen = $state<Set<string>>(new Set());
 	let dismissed = $state<Set<string>>(new Set());
 
+	const preRoll = $derived(isPreFirstRoll(game));
 	const openTrades = $derived(game.trades.filter((t) => t.status === 'open'));
 	const popups = $derived(
 		openTrades.filter((t) => baselineDone && !seen.has(t.id) && !dismissed.has(t.id))
@@ -91,11 +93,12 @@
 							>
 								Ablehnen
 							</button>
-							<button class="plain" onclick={() => { tradeUI.requestCounter(trade.id); dismiss(trade.id); }}>
+							<button class="plain" disabled={!preRoll} onclick={() => { tradeUI.requestCounter(trade.id); dismiss(trade.id); }}>
 								Gegenangebot
 							</button>
 							<button
 								class="primary"
+								disabled={!preRoll || !trade.participants.includes(game.current)}
 								onclick={() => onIntent({ type: 'respond_trade', tradeId: trade.id, accept: true })}
 							>
 								Annehmen

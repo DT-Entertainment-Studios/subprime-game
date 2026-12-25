@@ -77,6 +77,8 @@
 	const pendingShortfall = $derived(
 		game.pending && me ? Math.max(0, game.pending.price - me.cash) : 0
 	);
+	/** After the third failed jail roll a card holder chooses card or payment. */
+	const jailChoicePending = $derived(me !== null && me.jailAttempts >= 3);
 
 	$effect(() => {
 		if (game.turnPhase !== 'awaiting_debt' || !isDebtor) confirmGiveUp = false;
@@ -258,8 +260,12 @@
 
 			{#if game.turnPhase === 'awaiting_jail' && isMyTurn && me}
 				<div class="decision">
-					<p>Dein Auto ist in der Werkstatt (Versuch {me.jailAttempts} von 3).</p>
-					{#if me.cash < game.rules.jailFine}
+					{#if jailChoicePending}
+						<p>Dein dritter Startversuch ist fehlgeschlagen. Verwende eine Pannenhilfe oder zahle die Reparaturkosten.</p>
+					{:else}
+						<p>Dein Auto ist in der Werkstatt (Versuch {me.jailAttempts} von 3).</p>
+					{/if}
+					{#if !jailChoicePending && me.cash < game.rules.jailFine}
 						<p class="warning">
 							Dir fehlen {formatMoney(game.rules.jailFine - me.cash)} für die Reparatur.
 							Hypothekiere oder verkaufe Felder unter „Bauen und Verwalten“.
@@ -268,7 +274,7 @@
 					<div class="row">
 						<button
 							class="plain"
-							disabled={me.cash < game.rules.jailFine}
+							disabled={!jailChoicePending && me.cash < game.rules.jailFine}
 							onclick={() => onIntent({ type: 'jail_option', option: 'pay' })}
 						>
 							Reparatur {formatMoney(game.rules.jailFine)}
@@ -280,9 +286,11 @@
 						>
 							Pannenhilfe verwenden
 						</button>
-						<button class="cta" onclick={() => onIntent({ type: 'jail_option', option: 'roll' })}>
-							Startversuch (Pasch)
-						</button>
+						{#if !jailChoicePending}
+							<button class="cta" onclick={() => onIntent({ type: 'jail_option', option: 'roll' })}>
+								Startversuch (Pasch)
+							</button>
+						{/if}
 					</div>
 				</div>
 			{/if}

@@ -55,6 +55,7 @@ function game(phase: GameState['phase'] = 'playing'): GameState {
 		turnPhase: phase === 'finished' ? 'finished' : 'awaiting_roll',
 		dice: [3, 4],
 		doubles: 0,
+		hasRolled: false,
 		trades: [],
 		events: [],
 		winner: -1

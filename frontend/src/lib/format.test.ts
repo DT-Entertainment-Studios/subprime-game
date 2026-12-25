@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import type { GameState } from './types';
 import {
 	autopilotStopLabel,
 	buildingLabel,
@@ -6,6 +7,7 @@ import {
 	formatMoney,
 	gridPosition,
 	groupColor,
+	isPreFirstRoll,
 	mortgageValue,
 	groupLabel,
 	secondsUntil,
@@ -24,6 +26,19 @@ describe('formatMoney', () => {
 
 	it('uses the same separator for negative amounts', () => {
 		expect(formatMoney(-1500)).toBe('-1\u202F500 GE');
+	});
+});
+
+describe('isPreFirstRoll', () => {
+	const state = (over: Partial<GameState>): GameState =>
+		({ turnPhase: 'awaiting_roll', hasRolled: false, ...over }) as GameState;
+
+	it('is true only in the fresh roll and jail windows', () => {
+		expect(isPreFirstRoll(state({}))).toBe(true);
+		expect(isPreFirstRoll(state({ hasRolled: true }))).toBe(false);
+		expect(isPreFirstRoll(state({ turnPhase: 'awaiting_jail' }))).toBe(true);
+		expect(isPreFirstRoll(state({ turnPhase: 'awaiting_jail', hasRolled: true }))).toBe(false);
+		expect(isPreFirstRoll(state({ turnPhase: 'awaiting_purchase' }))).toBe(false);
 	});
 });
 

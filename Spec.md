@@ -324,10 +324,14 @@ positive `amount`. The loader refuses to start on an invalid catalog.
 Each turn is a sequence of phases driven by the server:
 
 1. **Pre-turn (open window)** — the active player may build houses/hotels (4.6) and
-   propose or answer trades (4.8) *before* rolling. Other players may propose trades to
-   each other at any time, but a trade involving the active player must be answered
-   before that player rolls; an unanswered offer lapses at the roll. This applies to
-   every participant of a multi-player trade, not only a single counterpart.
+   propose trades (4.8) only *before their first roll of the turn*: in `awaiting_roll`
+   at turn start, or in `awaiting_jail` before the jail roll. The jail roll counts as
+   the first roll, and the re-roll granted by a double does not reopen the window.
+   Accepting a trade or countering requires the active player to be a participant
+   (for a counter-offer: of the new counter trade) and pre-first-roll; the acting
+   player need not be active. Rejecting an offer and withdrawing one's own offer are
+   always possible outside the debt phase. An unanswered offer lapses at the roll.
+   This applies to every participant of a multi-player trade, not only a single counterpart.
 2. **Roll** — the player rolls two dice (server-side, seeded from the system CSPRNG).
    Three doubles in a row send the player to jail; doubles grant another turn.
 3. **Move and land** — the player moves and the landing tile is resolved (4.5, 4.7,
@@ -432,7 +436,10 @@ the client shows. There are no silent fallbacks.
   Levels 2/2/1 are allowed, and so is a hotel on one street next to streets with four
   houses (5/4/4); 3/1/1 and a hotel next to streets with three houses (5/3/3) are not.
   This applies for building and selling.
-- Building happens in the pre-turn window (4.2), never while a move is pending.
+- Building happens only in the pre-turn window (4.2): the active player before their
+  first roll of the turn, in `awaiting_roll` or before the jail roll in
+  `awaiting_jail`. The re-roll after a double does not reopen building, and building
+  is never possible while a move is pending.
 - Houses/hotels can be sold back to the bank at half the build price each (a hotel for
   `floor(buildCost / 2)`, see above).
 
@@ -442,6 +449,10 @@ the client shows. There are no silent fallbacks.
   only be mortgaged when no street of its color group has houses or a hotel. A mortgaged
   property yields no rent and cannot be built on. To take the property back the owner
   pays **60 %** of the purchase price (50 % principal plus 10 % interest).
+- **Unmortgaging** shares the building window (4.6): only the active player, before
+  their first roll of the turn (also before the jail roll), may redeem a mortgage for
+  60 % of the purchase price. Mortgaging, selling buildings and selling to the bank
+  keep their broader windows (below).
 - **Selling to the bank**: the bank buys a property for **70 %** of its purchase price.
   Houses/hotels on it must be sold back first. A property can only be sold to the bank
   when no street of its color group has houses or a hotel (as for mortgages). A mortgaged
@@ -457,10 +468,16 @@ the client shows. There are no silent fallbacks.
 
 ### 4.8 Trading
 
-- Trading is allowed and happens **before rolling** (Subprime rule): the active player
-  may trade in their pre-turn window (or before the jail roll); other players may trade
-  with each other at any time. A trade that involves the active player is only possible
-  in that window.
+- Trading happens **before the first roll** (Subprime rule): only the active player
+  may create a new trade, and only in their pre-turn window (`awaiting_roll` before
+  rolling, or `awaiting_jail` before the jail roll). There are no off-turn trades
+  between non-active players, and the re-roll after a double does not reopen trade
+  creation. Accepting an offer requires the active player to be a participant of
+  that offer and pre-first-roll; the accepting player need not be active.
+  Counter-offers are gated on the *new* counter trade's participants: the active
+  player must be among them and pre-first-roll, so on their own pre-roll turn a
+  player may counter an offer while dropping the previous proposer. Rejecting an
+  offer and withdrawing one's own offer are always possible outside the debt phase.
 - **Any number of players can trade at once.** A proposal is a list of directed
   transfers — tiles, cash and/or workshop passes — each with a giver and a recipient.
   The proposer must take part; every player that gives or receives something is a
@@ -473,7 +490,8 @@ the client shows. There are no silent fallbacks.
   proposer withdrawing counts as a decline. Popups and the trade window show how many
   participants have accepted and who is still missing. The event log names every
   transferred asset, its giver and its recipient once the trade is accepted.
-- **Counter-proposals** may come from any participant. A counter carries the id of the
+- **Counter-proposals** may come from any participant of the replaced offer, subject
+  to the pre-first-roll window on the new participant set (above). A counter carries the id of the
   offer it replaces, which the server marks as countered; it takes over the participants
   (and may change them), is prefilled with the current transfers and needs the agreement
   of every other participant again. At most one open offer exists per set of participants.
@@ -514,11 +532,19 @@ the client shows. There are no silent fallbacks.
 ### 4.10 Jail, debt, giving up, end of game
 
 - **Jail**: three failed escape attempts, or a card, send a player to jail. On the third
-  attempt the player must pay the jail fine (50 GE). Rolling a double while in jail
-  leaves jail; otherwise the player stays and the turn passes. Leaving jail — by a
-  double or after the mandatory fine — moves the player by the dice rolled in that same
-  turn; a jail-exit double grants no extra turn. Before choosing a jail option the player
-  may mortgage properties or sell buildings/properties to the bank to raise the fine.
+  attempt the player must pay the jail fine (50 GE), unless they hold a
+  get-out-of-jail card: after the third failed attempt the turn pauses before any
+  charge, and the player chooses to use the card or pay the fine. Without a card the
+  fine is paid as before. (The autopilot in roll mode uses the card at this pause if
+  held, otherwise it pays.) Rolling a double while in jail leaves jail; otherwise the
+  player stays and the turn passes. Leaving jail — by a double, after the fine, or by
+  using the card after the third failure — moves the player by the dice rolled in
+  that same turn (no fresh roll and no extra turn after the post-failure choice); a
+  jail-exit double grants no extra turn. Using a card or paying before any jail roll
+  keeps its fresh-roll flow. Before choosing a jail option (including at the
+  third-failure pause) the player may mortgage properties or sell
+  buildings/properties to the bank to raise the fine; building, unmortgaging and
+  trading are not reopened at the pause, because the jail rolls already happened.
 - **Debt instead of automatic bankruptcy**: a payment that exceeds the player's cash is
   still booked in full. The payer's cash becomes negative and the creditor receives the
   full amount. The negative balance is a debt to the bank.
@@ -656,8 +682,9 @@ The following are fixed for v1.0 and shown in the lobby:
   or `buyAlways` is off, it stops. It never declines an offer and therefore never starts
   an auction.
 - **Jail (`Werkstatt`)**: `pay` uses a held get-out-of-jail card first and otherwise pays
-  the fine if it is affordable; `roll` attempts a double; `none` stops. A selected option
-  that cannot be executed stops it.
+  the fine if it is affordable; `roll` attempts a double (after the third failed
+  attempt with a card held, it uses the card, otherwise pays, per 4.10); `none` stops.
+  A selected option that cannot be executed stops it.
 - **Building**: only in `awaiting_roll`, only in complete, unmortgaged color groups listed
   in `buildGroups`, and only while `cash − build cost ≥ liquidity` — the single shared
   liquidity field above the color switches. It picks the legal street with the fewest

@@ -164,6 +164,7 @@ function snapshot(players: Player[], owners: number[] = [0, 1, -1]): RoomSnapsho
 		turnPhase: 'awaiting_roll',
 		dice: [3, 4],
 		doubles: 0,
+		hasRolled: false,
 		trades: [],
 		events: [],
 		winner: -1

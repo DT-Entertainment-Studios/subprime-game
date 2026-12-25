@@ -57,6 +57,7 @@ function game(overrides: Partial<GameState> = {}): GameState {
 		turnPhase: 'finished',
 		dice: [1, 2],
 		doubles: 0,
+		hasRolled: false,
 		trades: [],
 		events: [],
 		winner: 0,
