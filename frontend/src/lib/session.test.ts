@@ -77,6 +77,7 @@ function gameWithDebt(current: number, debtor: number): GameState {
 		turnPhase: 'awaiting_debt',
 		dice: [0, 0],
 		doubles: 0,
+		hasRolled: false,
 		trades: [],
 		events: [],
 		winner: -1
@@ -116,6 +117,35 @@ describe('session.isDebtor', () => {
 		session.room = room;
 
 		expect(session.isDebtor).toBe(false);
+	});
+});
+
+describe('session.currentPreFirstRoll', () => {
+	it('follows the current player window, not the viewer', () => {
+		const g = gameWithDebt(1, 0);
+		g.turnPhase = 'awaiting_roll';
+		session.room = viewerRoom('user-0', g);
+
+		expect(session.isMyTurn).toBe(false);
+		expect(session.currentPreFirstRoll).toBe(true);
+	});
+
+	it('is false after rolling, in purchase and debt phases, and without a game', () => {
+		const withPhase = (turnPhase: GameState['turnPhase'], hasRolled: boolean) => {
+			const g = gameWithDebt(0, -1);
+			g.turnPhase = turnPhase;
+			g.hasRolled = hasRolled;
+			session.room = viewerRoom('user-0', g);
+			return session.currentPreFirstRoll;
+		};
+
+		expect(withPhase('awaiting_roll', true)).toBe(false);
+		expect(withPhase('awaiting_purchase', false)).toBe(false);
+		expect(withPhase('awaiting_debt', false)).toBe(false);
+		expect(withPhase('awaiting_jail', false)).toBe(true);
+
+		session.room = room;
+		expect(session.currentPreFirstRoll).toBe(false);
 	});
 });
 

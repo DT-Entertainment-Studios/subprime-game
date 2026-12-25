@@ -44,6 +44,17 @@ func setDice(g *Game, a, b int) {
 	g.dice = func() (int, int) { return a, b }
 }
 
+func assertRuleCode(t *testing.T, err error, code string) {
+	t.Helper()
+	re, ok := err.(*RuleError)
+	if !ok {
+		t.Fatalf("error = %v (%T), want *RuleError with code %q", err, err, code)
+	}
+	if re.Code != code {
+		t.Errorf("error code = %q, want %q", re.Code, code)
+	}
+}
+
 func TestTaxFields(t *testing.T) {
 	t.Run("percentage tax takes a share of the cash", func(t *testing.T) {
 		g, _ := newTestGame(t, 2)
@@ -1242,12 +1253,13 @@ func TestTradePendingWithSameParticipants(t *testing.T) {
 	if _, err := g.ProposeTrade(0, TradeInput{Transfers: []TradeTransfer{tradeCash(0, 1, 10)}}); err != nil {
 		t.Fatalf("ProposeTrade() error = %v", err)
 	}
-	if _, err := g.ProposeTrade(1, TradeInput{Transfers: []TradeTransfer{
-		tradeCash(1, 0, 5),
+	// The current player proposing again (still pre-roll) reaches the
+	// duplicate-offer check; a non-current proposer would now fail earlier
+	// at the fresh-trade gate.
+	_, err := g.ProposeTrade(0, TradeInput{Transfers: []TradeTransfer{
 		tradeCash(0, 1, 5),
-	}}); err == nil {
-		t.Error("ProposeTrade() = nil, want error for a second offer among the same players")
-	}
+	}})
+	assertRuleCode(t, err, "trade_pending")
 }
 
 func TestTradeLapsesOnRoll(t *testing.T) {
@@ -2094,4 +2106,314 @@ func TestAutopilotGuardDuringDebt(t *testing.T) {
 	if g.Players[1].Autopilot.Enabled {
 		t.Error("debtor autopilot still enabled")
 	}
+}
+
+func TestFreshTradeRequiresCurrentPreRoll(t *testing.T) {
+	g, _ := newTestGame(t, 3)
+	// A trade between the two non-current players is blocked (AC1).
+	_, err := g.ProposeTrade(1, TradeInput{Transfers: []TradeTransfer{tradeCash(1, 2, 10)}})
+	assertRuleCode(t, err, "not_your_turn")
+	// A non-current proposer involving the current player is blocked too.
+	_, err = g.ProposeTrade(1, TradeInput{Transfers: []TradeTransfer{tradeCash(1, 0, 10)}})
+	assertRuleCode(t, err, "not_your_turn")
+	// The current player pre-roll may still propose (AC5).
+	if _, err := g.ProposeTrade(0, TradeInput{Transfers: []TradeTransfer{tradeCash(0, 1, 10)}}); err != nil {
+		t.Fatalf("ProposeTrade() by current pre-roll error = %v", err)
+	}
+}
+
+func TestPostDoubleBlocksTradeBuildUnmortgage(t *testing.T) {
+	g, _ := newTestGame(t, 2)
+	g.Tiles[1].Owner = 0
+	g.Tiles[3].Owner = 0
+	g.Tiles[6].Owner = 0
+	g.Tiles[6].Mortgaged = true
+	g.Tiles[8].Owner = 0
+	g.Players[0].Position = 1
+	setDice(g, 1, 1) // 1 -> 3, the player's own tile: a double with no decision
+	if err := g.Roll(0); err != nil {
+		t.Fatalf("Roll() error = %v", err)
+	}
+	if g.Current != 0 || g.TurnPhase != TurnAwaitingRoll || !g.rolledThisTurn {
+		t.Fatalf("after a double: current = %d phase = %q rolled = %v, want re-roll window", g.Current, g.TurnPhase, g.rolledThisTurn)
+	}
+	_, err := g.ProposeTrade(0, TradeInput{Transfers: []TradeTransfer{tradeCash(0, 1, 10)}})
+	assertRuleCode(t, err, "wrong_phase")                // AC2
+	assertRuleCode(t, g.Build(0, 1), "wrong_phase")      // AC4
+	assertRuleCode(t, g.Unmortgage(0, 6), "wrong_phase") // AC4
+	// Money-window actions are unchanged (D5): mortgaging still works.
+	if err := g.Mortgage(0, 8); err != nil {
+		t.Fatalf("Mortgage() after a double error = %v, want nil (money window)", err)
+	}
+}
+
+func TestBuildUnmortgageTurnWindows(t *testing.T) {
+	g, _ := newTestGame(t, 2)
+	g.Tiles[1].Owner = 0
+	g.Tiles[3].Owner = 0
+	g.Tiles[6].Owner = 0
+	g.Tiles[6].Mortgaged = true
+	// Non-current building is already blocked (AC3).
+	assertRuleCode(t, g.Build(1, 1), "not_your_turn")
+	// Current pre-roll building and unmortgaging still work (AC5).
+	if err := g.Build(0, 1); err != nil {
+		t.Fatalf("Build() pre-roll error = %v", err)
+	}
+	// In the workshop before the jail roll (attempts 0, not yet rolled) the
+	// estate window is open as well (AC6a).
+	g.Players[0].InJail = true
+	g.Players[0].Position = 10
+	g.TurnPhase = TurnAwaitingJail
+	if err := g.Build(0, 3); err != nil {
+		t.Fatalf("Build() in jail pre-roll error = %v", err)
+	}
+	if err := g.Unmortgage(0, 6); err != nil {
+		t.Fatalf("Unmortgage() in jail pre-roll error = %v", err)
+	}
+}
+
+func TestTradeAcceptCounterMatrix(t *testing.T) {
+	newOffer := func(t *testing.T, n int) (*Game, string) {
+		t.Helper()
+		g, _ := newTestGame(t, n)
+		id, err := g.ProposeTrade(0, TradeInput{Transfers: []TradeTransfer{tradeCash(0, 1, 10)}})
+		if err != nil {
+			t.Fatalf("ProposeTrade() error = %v", err)
+		}
+		return g, id
+	}
+
+	// (a) Actor B accepts while current A is a participant pre-roll.
+	g, id := newOffer(t, 2)
+	if err := g.RespondTrade(1, id, true); err != nil {
+		t.Fatalf("RespondTrade(accept) error = %v", err)
+	}
+	if g.Players[0].Cash != 1490 || g.Players[1].Cash != 1510 {
+		t.Errorf("cash = %d/%d after accept, want 1490/1510", g.Players[0].Cash, g.Players[1].Cash)
+	}
+
+	// (b) Current C is not a participant: accept is blocked.
+	g, id = newOffer(t, 3)
+	g.Current = 2
+	assertRuleCode(t, g.RespondTrade(1, id, true), "not_your_turn")
+
+	// (c) Current participant but already rolled: accept is blocked. In live
+	// play this is usually masked by lapseTrades on roll; set up directly.
+	g, id = newOffer(t, 2)
+	g.rolledThisTurn = true
+	assertRuleCode(t, g.RespondTrade(1, id, true), "wrong_phase")
+
+	// Counter (b): B is current pre-roll and counters an A-B offer with a new
+	// B-C set (drops A, adds C) — allowed (D10).
+	g, id = newOffer(t, 3)
+	g.Current = 1
+	counterID, err := g.ProposeTrade(1, TradeInput{
+		Transfers: []TradeTransfer{tradeCash(1, 2, 10), tradeCash(2, 1, 5)},
+		CounterTo: id,
+	})
+	if err != nil {
+		t.Fatalf("counter dropping A on B's pre-roll turn error = %v", err)
+	}
+	if offer := g.openTradeByID(counterID); offer == nil || !slices.Equal(offer.Participants, []int{1, 2}) {
+		t.Errorf("counter = %+v, want participants [1 2]", offer)
+	}
+
+	// Counter (c): B counters on A's pre-roll turn with a new set excluding A.
+	g, id = newOffer(t, 3)
+	_, err = g.ProposeTrade(1, TradeInput{
+		Transfers: []TradeTransfer{tradeCash(1, 2, 10), tradeCash(2, 1, 5)},
+		CounterTo: id,
+	})
+	assertRuleCode(t, err, "not_your_turn")
+
+	// Counter (d): already rolled.
+	g, id = newOffer(t, 2)
+	g.rolledThisTurn = true
+	_, err = g.ProposeTrade(1, TradeInput{
+		Transfers: []TradeTransfer{tradeCash(1, 0, 5), tradeCash(0, 1, 5)},
+		CounterTo: id,
+	})
+	assertRuleCode(t, err, "wrong_phase")
+
+	// Counter (e): in fresh awaiting_jail, a counter whose NEW set contains
+	// the jailed current player succeeds (AC6a).
+	g, id = newOffer(t, 2)
+	g.Players[0].InJail = true
+	g.Players[0].Position = 10
+	g.TurnPhase = TurnAwaitingJail
+	g.rolledThisTurn = false
+	counterID, err = g.ProposeTrade(1, TradeInput{
+		Transfers: []TradeTransfer{tradeCash(1, 0, 5), tradeCash(0, 1, 5)},
+		CounterTo: id,
+	})
+	if err != nil {
+		t.Fatalf("counter in fresh awaiting_jail error = %v", err)
+	}
+	if offer := g.openTradeByID(counterID); offer == nil || !slices.Equal(offer.Participants, []int{0, 1}) {
+		t.Errorf("jail counter = %+v, want participants [0 1]", offer)
+	}
+
+	// Reject/withdraw always work, even rolled or with a non-participant current.
+	g, id = newOffer(t, 2)
+	g.rolledThisTurn = true
+	if err := g.RespondTrade(1, id, false); err != nil {
+		t.Fatalf("decline while rolled error = %v", err)
+	}
+	g, id = newOffer(t, 3)
+	g.Current = 2
+	if err := g.RespondTrade(0, id, false); err != nil {
+		t.Fatalf("withdraw with non-participant current error = %v", err)
+	}
+}
+
+func TestJailThirdFailureChoicePause(t *testing.T) {
+	newPaused := func(t *testing.T, cash int) *Game {
+		t.Helper()
+		g, _ := newTestGame(t, 2)
+		g.Players[0].InJail = true
+		g.Players[0].Position = 10
+		g.Players[0].JailAttempts = 2
+		g.Players[0].JailCards = []string{"chance-jail-free"}
+		g.Players[0].Cash = cash
+		g.Tiles[13].Owner = 0
+		g.TurnPhase = TurnAwaitingJail
+		setDice(g, 1, 2)
+		if err := g.JailOption(0, JailOptionRoll); err != nil {
+			t.Fatalf("JailOption(roll) error = %v", err)
+		}
+		// The turn pauses before any charge (AC9).
+		if g.Players[0].Cash != cash {
+			t.Fatalf("cash = %d at the pause, want unchanged %d", g.Players[0].Cash, cash)
+		}
+		if !g.Players[0].InJail || g.Players[0].JailAttempts != 3 || len(g.Players[0].JailCards) != 1 {
+			t.Fatalf("pause state = %+v, want in jail with 3 attempts and the card held", g.Players[0])
+		}
+		if g.Current != 0 || g.TurnPhase != TurnAwaitingJail {
+			t.Fatalf("current/phase at the pause = %d/%q, want 0/awaiting_jail", g.Current, g.TurnPhase)
+		}
+		if !g.State().HasRolled {
+			t.Fatal("snapshot HasRolled = false at the pause, want true")
+		}
+		return g
+	}
+
+	t.Run("card moves by the third roll", func(t *testing.T) {
+		g := newPaused(t, 1500)
+		if err := g.JailOption(0, JailOptionCard); err != nil {
+			t.Fatalf("JailOption(card) at the pause error = %v", err)
+		}
+		if g.Players[0].Cash != 1500 {
+			t.Errorf("cash = %d after post-failure card, want 1500", g.Players[0].Cash)
+		}
+		if len(g.Players[0].JailCards) != 0 || g.Players[0].InJail || g.Players[0].JailAttempts != 0 {
+			t.Errorf("player = %+v after card, want card consumed and out of jail", g.Players[0])
+		}
+		if g.Players[0].Position != 13 {
+			t.Errorf("position = %d, want 13 (10 + third roll 3)", g.Players[0].Position)
+		}
+		if g.Dice != [2]int{1, 2} {
+			t.Errorf("dice = %v, want stored third roll [1 2] (no fresh roll)", g.Dice)
+		}
+		if g.Current != 1 {
+			t.Errorf("current = %d, want 1 (no extra turn)", g.Current)
+		}
+	})
+
+	t.Run("pay moves by the third roll and keeps the card", func(t *testing.T) {
+		g := newPaused(t, 1500)
+		if err := g.JailOption(0, JailOptionPay); err != nil {
+			t.Fatalf("JailOption(pay) at the pause error = %v", err)
+		}
+		if g.Players[0].Cash != 1450 {
+			t.Errorf("cash = %d after post-failure pay, want 1450", g.Players[0].Cash)
+		}
+		if len(g.Players[0].JailCards) != 1 {
+			t.Errorf("jail cards = %d, want 1 (card kept)", len(g.Players[0].JailCards))
+		}
+		if g.Players[0].Position != 13 {
+			t.Errorf("position = %d, want 13", g.Players[0].Position)
+		}
+		if g.Current != 1 {
+			t.Errorf("current = %d, want 1", g.Current)
+		}
+	})
+
+	t.Run("pay without cover goes into debt without moving", func(t *testing.T) {
+		g := newPaused(t, 30)
+		if err := g.JailOption(0, JailOptionPay); err != nil {
+			t.Fatalf("JailOption(pay) at the pause error = %v", err)
+		}
+		if g.Players[0].Cash != -20 {
+			t.Errorf("cash = %d, want -20 (forced-pay semantics)", g.Players[0].Cash)
+		}
+		if g.Players[0].Position != 10 {
+			t.Errorf("position = %d, want 10 (no move into debt)", g.Players[0].Position)
+		}
+		if g.TurnPhase != TurnAwaitingDebt {
+			t.Errorf("phase = %q, want awaiting_debt", g.TurnPhase)
+		}
+	})
+
+	t.Run("EndTurn cannot defer the pause", func(t *testing.T) {
+		g := newPaused(t, 1500)
+		dice := g.Dice
+		assertRuleCode(t, g.EndTurn(0), "wrong_phase")
+		if g.Current != 0 || g.Players[0].JailAttempts != 3 || g.Dice != dice {
+			t.Errorf("EndTurn at the pause changed state: current = %d attempts = %d dice = %v, want 0/3/%v", g.Current, g.Players[0].JailAttempts, g.Dice, dice)
+		}
+		if g.TurnPhase != TurnAwaitingJail {
+			t.Errorf("phase = %q after rejected EndTurn, want awaiting_jail", g.TurnPhase)
+		}
+	})
+
+	t.Run("pause does not reopen trade or building", func(t *testing.T) {
+		g, _ := newTestGame(t, 2)
+		g.Players[0].InJail = true
+		g.Players[0].Position = 10
+		g.Players[0].JailAttempts = 2
+		g.Players[0].JailCards = []string{"chance-jail-free"}
+		g.Tiles[1].Owner = 0
+		g.Tiles[3].Owner = 0
+		g.Tiles[6].Owner = 0
+		g.Tiles[6].Mortgaged = true
+		g.Tiles[8].Owner = 0
+		g.Tiles[13].Owner = 0
+		g.TurnPhase = TurnAwaitingJail
+		setDice(g, 1, 2)
+		if err := g.JailOption(0, JailOptionRoll); err != nil {
+			t.Fatalf("JailOption(roll) error = %v", err)
+		}
+		assertRuleCode(t, g.JailOption(0, JailOptionRoll), "wrong_phase")
+		assertRuleCode(t, g.Build(0, 1), "wrong_phase")
+		assertRuleCode(t, g.Unmortgage(0, 6), "wrong_phase")
+		_, err := g.ProposeTrade(0, TradeInput{Transfers: []TradeTransfer{tradeCash(0, 1, 10)}})
+		assertRuleCode(t, err, "wrong_phase")
+		if g.Players[0].JailAttempts != 3 || g.Current != 0 || !g.Players[0].InJail {
+			t.Errorf("state changed by rejected intents: %+v current = %d", g.Players[0], g.Current)
+		}
+		// The money window stays open at the pause (Q2).
+		if err := g.Mortgage(0, 8); err != nil {
+			t.Fatalf("Mortgage() at the pause error = %v, want nil", err)
+		}
+	})
+
+	t.Run("card before the third roll keeps pre-roll semantics", func(t *testing.T) {
+		g, _ := newTestGame(t, 2)
+		g.Players[0].InJail = true
+		g.Players[0].Position = 10
+		g.Players[0].JailAttempts = 2
+		g.Players[0].JailCards = []string{"chance-jail-free"}
+		g.Tiles[15].Owner = 0
+		g.TurnPhase = TurnAwaitingJail
+		setDice(g, 2, 3)
+		if err := g.JailOption(0, JailOptionCard); err != nil {
+			t.Fatalf("JailOption(card) before roll 3 error = %v", err)
+		}
+		if g.Players[0].Position != 15 {
+			t.Errorf("position = %d, want 15 (fresh roll 2+3 after pre-roll card)", g.Players[0].Position)
+		}
+		if len(g.Players[0].JailCards) != 0 || g.Players[0].InJail {
+			t.Errorf("player = %+v, want card consumed and out of jail", g.Players[0])
+		}
+	})
 }

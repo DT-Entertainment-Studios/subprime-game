@@ -1,6 +1,6 @@
 // German display formatting and board helpers.
 
-import type { BoardTile, TileState, Player } from './types';
+import type { BoardTile, GameState, TileState, Player } from './types';
 
 const money = new Intl.NumberFormat('de-DE', { maximumFractionDigits: 0 });
 
@@ -57,6 +57,12 @@ export function turnPhaseLabel(phase: string): string {
 		default:
 			return phase;
 	}
+}
+
+/** True while the current player is before their first roll of the turn:
+    in the fresh roll window or the workshop window before the jail roll. */
+export function isPreFirstRoll(game: GameState): boolean {
+	return !game.hasRolled && (game.turnPhase === 'awaiting_roll' || game.turnPhase === 'awaiting_jail');
 }
 
 /** German label for the reason an autopilot stopped. */

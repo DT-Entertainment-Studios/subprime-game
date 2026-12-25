@@ -69,6 +69,7 @@ function game(): GameState {
 		turnPhase: 'awaiting_roll',
 		dice: [3, 4],
 		doubles: 0,
+		hasRolled: false,
 		trades: [],
 		events: [],
 		winner: -1
@@ -164,6 +165,39 @@ describe('Board', () => {
 		render(Board, { game: state, isMyTurn: true, isDebtor: false, me: state.players[0], onIntent: () => {} });
 
 		expect(screen.getByRole('button', { name: 'Pannenhilfe verwenden' })).toBeInTheDocument();
+	});
+
+	it('shows the roll button before the third jail attempt', () => {
+		const state = game();
+		state.turnPhase = 'awaiting_jail';
+		state.players[0].inJail = true;
+		state.players[0].jailAttempts = 2;
+		state.players[0].jailCards = 1;
+		render(Board, { game: state, isMyTurn: true, isDebtor: false, me: state.players[0], onIntent: () => {} });
+
+		expect(screen.getByRole('button', { name: 'Startversuch (Pasch)' })).toBeInTheDocument();
+	});
+
+	it('offers card or payment after the third failed jail roll', async () => {
+		const state = game();
+		state.turnPhase = 'awaiting_jail';
+		state.players[0].inJail = true;
+		state.players[0].jailAttempts = 3;
+		state.players[0].jailCards = 1;
+		state.players[0].cash = 0;
+		state.hasRolled = true;
+		const onIntent = vi.fn();
+		render(Board, { game: state, isMyTurn: true, isDebtor: false, me: state.players[0], onIntent });
+
+		expect(screen.queryByRole('button', { name: 'Startversuch (Pasch)' })).toBeNull();
+		expect(screen.getByRole('button', { name: 'Pannenhilfe verwenden' })).toBeEnabled();
+		// Forced-pay semantics at the pause: payment is not cash-gated.
+		expect(screen.getByRole('button', { name: 'Reparatur 50 GE' })).toBeEnabled();
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Pannenhilfe verwenden' }));
+		expect(onIntent).toHaveBeenCalledWith({ type: 'jail_option', option: 'card' });
+		await fireEvent.click(screen.getByRole('button', { name: 'Reparatur 50 GE' }));
+		expect(onIntent).toHaveBeenCalledWith({ type: 'jail_option', option: 'pay' });
 	});
 
 	it('keeps the debt confirmation in two reserved grid tracks', async () => {

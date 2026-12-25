@@ -11,6 +11,7 @@ import {
 	websocketURL
 } from './api';
 import { Realtime } from './realtime';
+import { isPreFirstRoll } from './format';
 import type { ActiveRoom, Intent, RoomSnapshot, User } from './types';
 
 class Session {
@@ -30,6 +31,14 @@ class Session {
 		const room = this.room;
 		if (!room?.game) return false;
 		return room.game.players[room.game.current]?.id === room.you.id;
+	}
+
+	/** True while the current player (not necessarily the viewer) is before
+	    their first roll of the turn. */
+	get currentPreFirstRoll(): boolean {
+		const room = this.room;
+		if (!room?.game) return false;
+		return isPreFirstRoll(room.game);
 	}
 
 	/** True when the viewer is the seat currently settling a debt (may be out of turn). */

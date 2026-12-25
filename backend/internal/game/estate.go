@@ -1,12 +1,16 @@
 package game
 
-// requireEstateWindow restricts building, mortgages and bank sales to the
-// player's pre-turn window (Spec.md §4.6, §4.7).
+// requireEstateWindow restricts building and unmortgaging to the player's
+// pre-first-roll window (Spec.md §4.6, §4.7). Mortgage and bank-sale actions
+// use requireMoneyWindow instead.
 func (g *Game) requireEstateWindow(player int) error {
 	if err := g.requireTurn(player); err != nil {
 		return err
 	}
-	return g.requireTurnPhase(TurnAwaitingRoll)
+	if !g.isPreFirstRoll() {
+		return g.fail("wrong_phase", "Diese Aktion ist jetzt nicht möglich.")
+	}
+	return nil
 }
 
 // requireMoneyWindow allows selling assets in the normal pre-turn window, while

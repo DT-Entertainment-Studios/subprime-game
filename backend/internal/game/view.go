@@ -34,6 +34,7 @@ type State struct {
 	TurnPhase TurnPhase        `json:"turnPhase"`
 	Dice      [2]int           `json:"dice"`
 	Doubles   int              `json:"doubles"`
+	HasRolled bool             `json:"hasRolled"`
 	Pending   *PendingPurchase `json:"pending,omitempty"`
 	Auction   *Auction         `json:"auction,omitempty"`
 	Trades    []TradeOffer     `json:"trades"`
@@ -109,6 +110,7 @@ func (g *Game) StateFor(viewer int) State {
 		TurnPhase: g.TurnPhase,
 		Dice:      g.Dice,
 		Doubles:   g.Doubles,
+		HasRolled: g.rolledThisTurn,
 		Pending:   pending,
 		Auction:   auction,
 		Trades:    trades,

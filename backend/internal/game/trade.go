@@ -50,9 +50,6 @@ func (g *Game) ProposeTrade(from int, in TradeInput) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if g.involvesCurrent(participants) && !g.activeTradeWindow() {
-		return "", g.fail("wrong_phase", "Der aktive Spieler kann erst vor dem Würfeln handeln.")
-	}
 
 	var superseded *TradeOffer
 	if in.CounterTo != "" {
@@ -63,7 +60,19 @@ func (g *Game) ProposeTrade(from int, in TradeInput) (string, error) {
 		if superseded == nil || !g.isParticipant(superseded, from) {
 			return "", g.fail("trade_not_found", "Das zu konternde Angebot ist nicht mehr offen.")
 		}
+		if !g.isPreFirstRoll() {
+			return "", g.fail("wrong_phase", "Der aktive Spieler kann erst vor dem Würfeln handeln.")
+		}
+		if !g.involvesCurrent(participants) {
+			return "", g.fail("not_your_turn", "Du bist nicht am Zug.")
+		}
 	} else {
+		if from != g.Current {
+			return "", g.fail("not_your_turn", "Du bist nicht am Zug.")
+		}
+		if !g.isPreFirstRoll() {
+			return "", g.fail("wrong_phase", "Der aktive Spieler kann erst vor dem Würfeln handeln.")
+		}
 		for _, t := range g.Trades {
 			if t.Status == TradeOpen && sameParticipants(t.Participants, participants) {
 				return "", g.fail("trade_pending", "Mit diesen Spielern liegt bereits ein offenes Angebot.")
@@ -97,13 +106,6 @@ func (g *Game) ProposeTrade(from int, in TradeInput) (string, error) {
 		))
 	}
 	return id, nil
-}
-
-// activeTradeWindow reports whether the active player may trade right now:
-// the pre-turn window before rolling, or the workshop decision that precedes
-// the jail roll (Spec.md §4.2, §4.8).
-func (g *Game) activeTradeWindow() bool {
-	return g.TurnPhase == TurnAwaitingRoll || g.TurnPhase == TurnAwaitingJail
 }
 
 // openTradeByID returns the still-open offer with the given id.
@@ -305,8 +307,11 @@ func (g *Game) RespondTrade(player int, id string, accept bool) error {
 	if _, err := g.validateTransfers(offer.From, offer.Transfers); err != nil {
 		return err
 	}
-	if g.involvesCurrent(offer.Participants) && !g.activeTradeWindow() {
+	if !g.isPreFirstRoll() {
 		return g.fail("wrong_phase", "Der aktive Spieler kann erst vor dem Würfeln handeln.")
+	}
+	if !g.involvesCurrent(offer.Participants) {
+		return g.fail("not_your_turn", "Du bist nicht am Zug.")
 	}
 	if slices.Contains(offer.Accepted, player) {
 		return nil

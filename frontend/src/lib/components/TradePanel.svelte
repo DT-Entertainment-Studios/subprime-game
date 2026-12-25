@@ -1,6 +1,6 @@
 <script lang="ts">
 	import type { BoardTile, GameState, Intent, Player, TradeOffer, TradeTransfer } from '#lib/types';
-	import { formatMoney, groupColor, groupLabel, STREET_GROUPS, tokenColor } from '#lib/format';
+	import { formatMoney, groupColor, groupLabel, isPreFirstRoll, STREET_GROUPS, tokenColor } from '#lib/format';
 	import { CARD_COLOR, joinSeats, tradeTransferItem, tradeTransfersBySender } from '#lib/trade';
 	import { tradeUI } from '#lib/trade-ui.svelte';
 	import TradeChips from './TradeChips.svelte';
@@ -91,7 +91,19 @@
 			.filter(({ seat, sum }) => sum > (game.players[seat]?.cash ?? 0))
 	);
 
-	const canSubmit = $derived(participants.length >= 2 && transfers.length > 0 && overspent.length === 0);
+	const preRoll = $derived(isPreFirstRoll(game));
+	/** Whether the viewer may start a fresh trade (own turn before the first roll). */
+	const canCreateFresh = $derived(me.seat === game.current && preRoll);
+	/** The fresh-create form is not startable when ineligible; a counter-offer form stays usable. */
+	const freshEntryDisabled = $derived(!counterTo && !canCreateFresh);
+	const canSubmit = $derived(
+		participants.length >= 2 &&
+			transfers.length > 0 &&
+			overspent.length === 0 &&
+			(counterTo
+				? preRoll && participants.includes(game.current)
+				: me.seat === game.current && preRoll)
+	);
 
 	interface TradeSection {
 		key: string;
@@ -225,6 +237,7 @@
 	 */
 	function startCounter(trade: TradeOffer): void {
 		if (!trade.participants.includes(me.seat)) return;
+		if (!preRoll) return;
 		resetForm();
 		counterTo = trade.id;
 		const active = trade.participants.filter((seat) => seat >= 0 && seat < game.players.length && !game.players[seat].bankrupt);
@@ -356,8 +369,8 @@
 							{:else}
 								<div class="row">
 									<button class="plain" onclick={() => onIntent({ type: 'respond_trade', tradeId: trade.id, accept: false })}>Ablehnen</button>
-									<button class="plain" onclick={() => startCounter(trade)}>Gegenangebot</button>
-									<button class="primary" onclick={() => onIntent({ type: 'respond_trade', tradeId: trade.id, accept: true })}>Annehmen</button>
+									<button class="plain" disabled={!preRoll} onclick={() => startCounter(trade)}>Gegenangebot</button>
+									<button class="primary" disabled={!preRoll || !trade.participants.includes(game.current)} onclick={() => onIntent({ type: 'respond_trade', tradeId: trade.id, accept: true })}>Annehmen</button>
 								</div>
 							{/if}
 						{:else}
@@ -370,9 +383,13 @@
 
 		<section class="builder">
 			<h3>Neues Angebot</h3>
+			{#if freshEntryDisabled}
+				<p class="muted hint">Ein neues Angebot kannst du nur in deinem Zug vor dem ersten Wurf erstellen.</p>
+			{/if}
 			{#if partners.length === 0}
 				<p class="muted">Keine Mitspieler verfügbar.</p>
 			{:else}
+				<fieldset class="fresh-form" disabled={freshEntryDisabled}>
 				<div class="participant-picker">
 					<span class="picker-label">Beteiligte</span>
 					{#each partners as player (player.seat)}
@@ -424,6 +441,7 @@
 						</section>
 					{/if}
 				{/if}
+				</fieldset>
 
 				<div class="row foot">
 					<button class="plain" onclick={resetForm}>Zurücksetzen</button>
@@ -648,6 +666,13 @@
 		font-size: 14px; /* title-small, tokens.css:170 */
 		line-height: 20px;
 		font-weight: 500;
+	}
+
+	.fresh-form {
+		border: 0;
+		margin: 0;
+		padding: 0;
+		min-width: 0;
 	}
 
 	.offers {

@@ -64,6 +64,7 @@ function game(trades: TradeOffer[] = []): GameState {
 		turnPhase: 'awaiting_roll',
 		dice: [1, 2],
 		doubles: 0,
+		hasRolled: false,
 		trades,
 		events: [],
 		winner: -1
@@ -210,6 +211,134 @@ describe('TradePanel', () => {
 				counterTo: 'trade-1'
 			}
 		});
+	});
+});
+
+describe('TradePanel turn gating', () => {
+	async function prepareFresh(meSeat: number, mutate?: (g: GameState) => void) {
+		const onIntent = vi.fn();
+		const g = game();
+		mutate?.(g);
+		render(TradePanel, { game: g, me: g.players[meSeat], onIntent });
+		// Select the other tile owner (Anton, seat 0) when me is not Anton,
+		// otherwise select Berta, then pick Anton's Zollgasse tile.
+		await fireEvent.click(screen.getByRole('checkbox', { name: meSeat === 0 ? 'Berta' : 'Anton' }));
+		await fireEvent.click(screen.getByRole('checkbox', { name: /Zollgasse/ }));
+		return { g, onIntent };
+	}
+
+	it('disables the fresh entry and submit when me is not the current player', async () => {
+		const g = game();
+		render(TradePanel, { game: g, me: g.players[1], onIntent: vi.fn() });
+
+		expect(screen.getByRole('checkbox', { name: 'Anton' })).toBeDisabled();
+		expect(screen.getByText(/vor dem ersten Wurf erstellen/)).toBeInTheDocument();
+		expect(screen.getByRole('button', { name: 'Angebot senden' })).toBeDisabled();
+	});
+
+	it('disables the fresh entry and submit after the first roll', async () => {
+		const g = game();
+		g.hasRolled = true;
+		render(TradePanel, { game: g, me: g.players[0], onIntent: vi.fn() });
+
+		expect(screen.getByRole('checkbox', { name: 'Berta' })).toBeDisabled();
+		expect(screen.getByText(/vor dem ersten Wurf erstellen/)).toBeInTheDocument();
+		expect(screen.getByRole('button', { name: 'Angebot senden' })).toBeDisabled();
+	});
+
+	it('enables the fresh entry for the current player before the first roll', async () => {
+		const g = game();
+		render(TradePanel, { game: g, me: g.players[0], onIntent: vi.fn() });
+
+		expect(screen.getByRole('checkbox', { name: 'Berta' })).toBeEnabled();
+		expect(screen.queryByText(/vor dem ersten Wurf erstellen/)).toBeNull();
+	});
+
+	it('enables the fresh entry in the fresh jail window for the current player', async () => {
+		const g = game();
+		g.turnPhase = 'awaiting_jail';
+		render(TradePanel, { game: g, me: g.players[0], onIntent: vi.fn() });
+
+		expect(screen.getByRole('checkbox', { name: 'Berta' })).toBeEnabled();
+		expect(screen.queryByText(/vor dem ersten Wurf erstellen/)).toBeNull();
+	});
+
+	it('keeps offers usable while the fresh entry is disabled', async () => {
+		const g = game([openOffer()]);
+		render(TradePanel, { game: g, me: g.players[1], onIntent: vi.fn() });
+
+		expect(screen.getByRole('checkbox', { name: 'Anton' })).toBeDisabled();
+		expect(screen.getByRole('button', { name: 'Annehmen' })).toBeEnabled();
+		expect(screen.getByRole('button', { name: 'Ablehnen' })).toBeEnabled();
+	});
+
+	it('enables fresh submit in the fresh jail window for the current player', async () => {
+		await prepareFresh(0, (g) => {
+			g.turnPhase = 'awaiting_jail';
+		});
+		expect(screen.getByRole('button', { name: 'Angebot senden' })).toBeEnabled();
+	});
+
+	it('disables accept after the first roll but keeps reject and withdraw enabled', async () => {
+		const g = game([openOffer()]);
+		g.hasRolled = true;
+		render(TradePanel, { game: g, me: g.players[1], onIntent: vi.fn() });
+
+		expect(screen.getByRole('button', { name: 'Annehmen' })).toBeDisabled();
+		expect(screen.getByRole('button', { name: 'Gegenangebot' })).toBeDisabled();
+		expect(screen.getByRole('button', { name: 'Ablehnen' })).toBeEnabled();
+	});
+
+	it('disables accept when the current player is not a participant', async () => {
+		const offer = openOffer();
+		offer.participants = [0, 1];
+		offer.transfers = [{ from: 0, to: 1, kind: 'tile', tile: 1 }];
+		const g = game([offer]);
+		g.current = 2;
+		render(TradePanel, { game: g, me: g.players[1], onIntent: vi.fn() });
+
+		expect(screen.getByRole('button', { name: 'Annehmen' })).toBeDisabled();
+		expect(screen.getByRole('button', { name: 'Ablehnen' })).toBeEnabled();
+	});
+
+	it('keeps withdraw enabled after the first roll', async () => {
+		const g = game([openOffer()]);
+		g.hasRolled = true;
+		render(TradePanel, { game: g, me: g.players[0], onIntent: vi.fn() });
+
+		expect(screen.getByRole('button', { name: 'Angebot zurückziehen' })).toBeEnabled();
+	});
+
+	it('disables counter submit after unchecking the current player', async () => {
+		tradeUI.counterRespond = 'trade-1';
+		const offer = openOffer();
+		offer.transfers = [
+			{ from: 0, to: 1, kind: 'tile', tile: 1 },
+			{ from: 1, to: 2, kind: 'cash', cash: 10 }
+		];
+		const g = game([offer]);
+		render(TradePanel, { game: g, me: g.players[1], onIntent: vi.fn() });
+
+		await waitFor(() =>
+			expect((screen.getByRole('checkbox', { name: 'Anton' }) as HTMLInputElement).checked).toBe(true)
+		);
+		// Unchecking Anton (the current player) leaves a Berta-Cäsar deal, which
+		// includes a remaining cash transfer but no longer the current player.
+		await fireEvent.click(screen.getByRole('checkbox', { name: 'Anton' }));
+		expect(screen.getByRole('button', { name: 'Gegenangebot senden' })).toBeDisabled();
+	});
+
+	it('enables counter submit when current me drops a non-current participant', async () => {
+		tradeUI.counterRespond = 'trade-1';
+		const g = game([openOffer()]);
+		g.current = 1;
+		render(TradePanel, { game: g, me: g.players[1], onIntent: vi.fn() });
+
+		await waitFor(() =>
+			expect((screen.getByRole('checkbox', { name: 'Cäsar' }) as HTMLInputElement).checked).toBe(true)
+		);
+		await fireEvent.click(screen.getByRole('checkbox', { name: 'Cäsar' }));
+		expect(screen.getByRole('button', { name: 'Gegenangebot senden' })).toBeEnabled();
 	});
 });
 
