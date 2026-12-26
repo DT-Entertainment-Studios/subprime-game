@@ -5,6 +5,8 @@ on:
     push:
         branches:
             - "main"
+        paths:
+            - "Version.txt"
     schedule:
         - cron: "00 01 * * *"
     workflow_dispatch:
@@ -14,7 +16,7 @@ jobs:
         runs-on: ubuntu-latest
         steps:
             - name: Checkout
-              uses: actions/checkout@v4
+              uses: actions/checkout@v7
               with:
                   fetch-depth: 0
             - name: Create cache folder
@@ -22,7 +24,7 @@ jobs:
                   sudo mkdir --parents /media/saved-cache
                   sudo chown -R "$(whoami)" /media/saved-cache
             - name: Get cache
-              uses: actions/cache/restore@v4
+              uses: actions/cache/restore@v6
               with:
                   path: /media/saved-cache
                   key: subprime-game-build-cache-${{ github.run_id }}
@@ -77,7 +79,7 @@ jobs:
               if: ${{ github.event_name == 'schedule'}}
               run: builder/build.sh --publish --update-base
             - name: Upload
-              uses: actions/upload-artifact@v4
+              uses: actions/upload-artifact@v7
               with:
                   name: ${{ env.version }}
                   path: builds/*
@@ -92,7 +94,7 @@ jobs:
                   fi
             - name: Release
               if: ${{ github.ref == 'refs/heads/main' && env.latest_version != env.version }}
-              uses: softprops/action-gh-release@v2
+              uses: softprops/action-gh-release@v3
               with:
                   files: builds/*
                   tag_name: ${{ env.version }}
@@ -117,7 +119,7 @@ jobs:
                       gh cache delete "$CACHE"
                   done
             - name: Set cache
-              uses: actions/cache/save@v4
+              uses: actions/cache/save@v6
               with:
                   path: /media/saved-cache
                   key: subprime-game-build-cache-${{ github.run_id }}
