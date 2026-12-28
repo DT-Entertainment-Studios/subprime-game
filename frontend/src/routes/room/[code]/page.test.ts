@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import type { BoardTile, GameState, Player, RoomSnapshot } from '#lib/types';
+import { tradeUI } from '#lib/trade-ui.svelte';
 import Page from './+page.svelte';
 
 // The room page is a wiring layer: session, presence, prefs and the router are
@@ -212,6 +213,9 @@ beforeEach(() => {
 	mocks.presence.connectRoom.mockClear();
 	mocks.presence.disconnectRoom.mockClear();
 	mocks.preferences.current = { theme: 'light', zoom: 1, estatePanelOpen: false, hideCards: false };
+	tradeUI.resetDraft();
+	tradeUI.panelOpen = false;
+	tradeUI.counterRespond = null;
 	mocks.setRoom(snapshot(PLAYERS));
 });
 
@@ -281,6 +285,31 @@ describe('room page player focus', () => {
 		await waitFor(() => expect(screen.queryByRole('button', { name: 'Ben' })).toBeNull());
 
 		expect(classes()).toEqual({ selected: 0, tilesFaded: 0, tilesHighlighted: 0, carsFaded: 0 });
+	});
+
+	it('clears the trade draft when the room code changes', async () => {
+		render(Page);
+
+		// Seed after render, because the code effect also runs on mount.
+		tradeUI.selectedSeats = [1];
+		tradeUI.tileTargets = { '1': 1 };
+		tradeUI.cardTargets = { '0:0': 1 };
+		tradeUI.cashRows = [{ id: 1, from: 0, to: 1, amount: 5 }];
+		tradeUI.counterTo = 'trade-1';
+		tradeUI.counterRespond = 'trade-1';
+		tradeUI.panelOpen = true;
+
+		mocks.setCode('uvwxyz');
+
+		await waitFor(() => {
+			expect(tradeUI.selectedSeats).toEqual([]);
+			expect(tradeUI.tileTargets).toEqual({});
+			expect(tradeUI.cardTargets).toEqual({});
+			expect(tradeUI.cashRows).toEqual([]);
+			expect(tradeUI.counterTo).toBeNull();
+			expect(tradeUI.panelOpen).toBe(false);
+			expect(tradeUI.counterRespond).toBeNull();
+		});
 	});
 
 	it('clears the selection when the room code changes', async () => {

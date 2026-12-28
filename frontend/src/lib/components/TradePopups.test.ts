@@ -93,13 +93,13 @@ describe('TradePopups turn gating', () => {
 		});
 	});
 
-	it('disables accept and counter after the first roll but keeps reject enabled', async () => {
+	it('disables accept after the first roll but keeps reject and the counter entry enabled', async () => {
 		const g = game([offer()]);
 		g.hasRolled = true;
 		await renderWithOffer(g, 1);
 
 		expect(screen.getByRole('button', { name: 'Annehmen' })).toBeDisabled();
-		expect(screen.getByRole('button', { name: 'Gegenangebot' })).toBeDisabled();
+		expect(screen.getByRole('button', { name: 'Gegenangebot' })).toBeEnabled();
 		expect(screen.getByRole('button', { name: 'Ablehnen' })).toBeEnabled();
 	});
 

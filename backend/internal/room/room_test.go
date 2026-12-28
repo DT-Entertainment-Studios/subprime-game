@@ -500,17 +500,19 @@ func TestCounterTradeDuringCurrentPreRollTurn(t *testing.T) {
 	if snap.Game.Current == 0 {
 		otherSeat = 1
 	}
-	// A fresh trade by the non-current player is rejected by the engine.
-	wantRuleError(t, r.HandleIntent(otherID, Intent{Type: "propose_trade", Trade: &game.TradeInput{Transfers: []game.TradeTransfer{
+	// A fresh trade by the non-current player including the current player
+	// is allowed under the participant window (current pre-roll).
+	if err := r.HandleIntent(otherID, Intent{Type: "propose_trade", Trade: &game.TradeInput{Transfers: []game.TradeTransfer{
 		{From: otherSeat, To: snap.Game.Current, Kind: game.TradeCash, Cash: 5},
-	}}}), "not_your_turn")
-	// The active player proposes a cash trade before rolling.
-	if err := r.HandleIntent(activeID, Intent{Type: "propose_trade", Trade: &game.TradeInput{Transfers: []game.TradeTransfer{
+	}}}); err != nil {
+		t.Fatalf("fresh propose_trade by non-current incl. current error = %v", err)
+	}
+	// The active player proposing the same participant set now hits the
+	// duplicate-offer check.
+	wantRuleError(t, r.HandleIntent(activeID, Intent{Type: "propose_trade", Trade: &game.TradeInput{Transfers: []game.TradeTransfer{
 		{From: snap.Game.Current, To: otherSeat, Kind: game.TradeCash, Cash: 20},
 		{From: otherSeat, To: snap.Game.Current, Kind: game.TradeCash, Cash: 10},
-	}}}); err != nil {
-		t.Fatalf("propose_trade error = %v", err)
-	}
+	}}}), "trade_pending")
 	snap = r.Snapshot(otherID)
 	if snap.Game == nil || len(snap.Game.Trades) != 1 {
 		t.Fatalf("trades = %+v", snap.Game)

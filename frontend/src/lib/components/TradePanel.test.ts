@@ -89,6 +89,7 @@ function openOffer(): TradeOffer {
 beforeEach(() => {
 	tradeUI.panelOpen = false;
 	tradeUI.counterRespond = null;
+	tradeUI.resetDraft();
 });
 
 describe('TradePanel', () => {
@@ -227,22 +228,24 @@ describe('TradePanel turn gating', () => {
 		return { g, onIntent };
 	}
 
-	it('disables the fresh entry and submit when me is not the current player', async () => {
+	it('lets a non-current viewer compose an empty fresh draft without a send hint', async () => {
 		const g = game();
 		render(TradePanel, { game: g, me: g.players[1], onIntent: vi.fn() });
 
-		expect(screen.getByRole('checkbox', { name: 'Anton' })).toBeDisabled();
-		expect(screen.getByText(/vor dem ersten Wurf erstellen/)).toBeInTheDocument();
+		expect(screen.getByRole('checkbox', { name: 'Anton' })).toBeEnabled();
+		expect(screen.queryByText(/Du bist in diesem Angebot nicht beteiligt/)).toBeNull();
+		expect(screen.queryByText(/Der aktive Spieler muss im Angebot vorkommen/)).toBeNull();
+		expect(screen.queryByText(/vor dem ersten Wurf des aktiven Spielers/)).toBeNull();
 		expect(screen.getByRole('button', { name: 'Angebot senden' })).toBeDisabled();
 	});
 
-	it('disables the fresh entry and submit after the first roll', async () => {
+	it('lets the current viewer compose after the roll without a send hint', async () => {
 		const g = game();
 		g.hasRolled = true;
 		render(TradePanel, { game: g, me: g.players[0], onIntent: vi.fn() });
 
-		expect(screen.getByRole('checkbox', { name: 'Berta' })).toBeDisabled();
-		expect(screen.getByText(/vor dem ersten Wurf erstellen/)).toBeInTheDocument();
+		expect(screen.getByRole('checkbox', { name: 'Berta' })).toBeEnabled();
+		expect(screen.queryByText(/Senden kannst du nur vor dem ersten Wurf/)).toBeNull();
 		expect(screen.getByRole('button', { name: 'Angebot senden' })).toBeDisabled();
 	});
 
@@ -251,7 +254,7 @@ describe('TradePanel turn gating', () => {
 		render(TradePanel, { game: g, me: g.players[0], onIntent: vi.fn() });
 
 		expect(screen.getByRole('checkbox', { name: 'Berta' })).toBeEnabled();
-		expect(screen.queryByText(/vor dem ersten Wurf erstellen/)).toBeNull();
+		expect(screen.queryByText(/Senden kannst du nur vor dem ersten Wurf/)).toBeNull();
 	});
 
 	it('enables the fresh entry in the fresh jail window for the current player', async () => {
@@ -260,14 +263,14 @@ describe('TradePanel turn gating', () => {
 		render(TradePanel, { game: g, me: g.players[0], onIntent: vi.fn() });
 
 		expect(screen.getByRole('checkbox', { name: 'Berta' })).toBeEnabled();
-		expect(screen.queryByText(/vor dem ersten Wurf erstellen/)).toBeNull();
+		expect(screen.queryByText(/Senden kannst du nur vor dem ersten Wurf/)).toBeNull();
 	});
 
-	it('keeps offers usable while the fresh entry is disabled', async () => {
+	it('keeps offers usable alongside the composable fresh entry', async () => {
 		const g = game([openOffer()]);
 		render(TradePanel, { game: g, me: g.players[1], onIntent: vi.fn() });
 
-		expect(screen.getByRole('checkbox', { name: 'Anton' })).toBeDisabled();
+		expect(screen.getByRole('checkbox', { name: 'Anton' })).toBeEnabled();
 		expect(screen.getByRole('button', { name: 'Annehmen' })).toBeEnabled();
 		expect(screen.getByRole('button', { name: 'Ablehnen' })).toBeEnabled();
 	});
@@ -279,14 +282,19 @@ describe('TradePanel turn gating', () => {
 		expect(screen.getByRole('button', { name: 'Angebot senden' })).toBeEnabled();
 	});
 
-	it('disables accept after the first roll but keeps reject and withdraw enabled', async () => {
+	it('disables accept after the first roll but keeps reject enabled and lets the counter entry start', async () => {
 		const g = game([openOffer()]);
 		g.hasRolled = true;
 		render(TradePanel, { game: g, me: g.players[1], onIntent: vi.fn() });
 
 		expect(screen.getByRole('button', { name: 'Annehmen' })).toBeDisabled();
-		expect(screen.getByRole('button', { name: 'Gegenangebot' })).toBeDisabled();
+		expect(screen.getByRole('button', { name: 'Gegenangebot' })).toBeEnabled();
 		expect(screen.getByRole('button', { name: 'Ablehnen' })).toBeEnabled();
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Gegenangebot' }));
+		await waitFor(() =>
+			expect((screen.getByRole('checkbox', { name: 'Anton' }) as HTMLInputElement).checked).toBe(true)
+		);
 	});
 
 	it('disables accept when the current player is not a participant', async () => {
@@ -307,6 +315,105 @@ describe('TradePanel turn gating', () => {
 		render(TradePanel, { game: g, me: g.players[0], onIntent: vi.fn() });
 
 		expect(screen.getByRole('button', { name: 'Angebot zurückziehen' })).toBeEnabled();
+	});
+
+	it('enables fresh submit for a non-current viewer including the current player', async () => {
+		await prepareFresh(1);
+		expect(screen.getByRole('button', { name: 'Angebot senden' })).toBeEnabled();
+	});
+
+	it('enables fresh submit for a non-current viewer in the jail window', async () => {
+		await prepareFresh(1, (g) => {
+			g.turnPhase = 'awaiting_jail';
+		});
+		expect(screen.getByRole('button', { name: 'Angebot senden' })).toBeEnabled();
+	});
+
+	it('disables fresh submit when the viewer appears in no transfer', async () => {
+		const g = game();
+		render(TradePanel, { game: g, me: g.players[2], onIntent: vi.fn() });
+
+		await fireEvent.click(screen.getByRole('checkbox', { name: 'Anton' }));
+		await fireEvent.click(screen.getByRole('checkbox', { name: 'Berta' }));
+		await fireEvent.click(screen.getByRole('checkbox', { name: /Zollgasse/ }));
+		await fireEvent.change(screen.getByLabelText('Empfänger für Zollgasse'), {
+			target: { value: '1' }
+		});
+
+		expect(screen.getByRole('button', { name: 'Angebot senden' })).toBeDisabled();
+		expect(screen.getByText('Du bist in diesem Angebot nicht beteiligt.')).toBeInTheDocument();
+	});
+
+	it('disables fresh submit when the current player appears in no transfer', async () => {
+		const g = game();
+		render(TradePanel, { game: g, me: g.players[1], onIntent: vi.fn() });
+
+		await fireEvent.click(screen.getByRole('checkbox', { name: 'Anton' }));
+		await fireEvent.click(screen.getByRole('checkbox', { name: 'Cäsar' }));
+		await fireEvent.click(screen.getAllByRole('button', { name: '+ Bargeld' })[1]);
+		await fireEvent.input(screen.getByLabelText('Bargeldbetrag von Berta'), {
+			target: { value: '100' }
+		});
+		await fireEvent.change(screen.getByLabelText('Empfänger für Bargeld von Berta'), {
+			target: { value: '2' }
+		});
+
+		expect(screen.getByRole('button', { name: 'Angebot senden' })).toBeDisabled();
+		expect(screen.getByText('Der aktive Spieler muss im Angebot vorkommen.')).toBeInTheDocument();
+	});
+
+	it('disables fresh submit after the roll with transfers present and shows the phase hint', async () => {
+		await prepareFresh(1, (g) => {
+			g.hasRolled = true;
+		});
+
+		expect(screen.getByRole('button', { name: 'Angebot senden' })).toBeDisabled();
+		expect(
+			screen.getByText('Senden kannst du nur vor dem ersten Wurf des aktiven Spielers.')
+		).toBeInTheDocument();
+	});
+
+	it('disables counter submit when the current player is selected but transferless (F1)', async () => {
+		tradeUI.counterRespond = 'trade-1';
+		const offer = openOffer();
+		offer.transfers = [
+			{ from: 0, to: 1, kind: 'tile', tile: 1 },
+			{ from: 1, to: 2, kind: 'cash', cash: 10 }
+		];
+		const g = game([offer]);
+		render(TradePanel, { game: g, me: g.players[1], onIntent: vi.fn() });
+
+		await waitFor(() =>
+			expect((screen.getByRole('checkbox', { name: 'Anton' }) as HTMLInputElement).checked).toBe(true)
+		);
+		// Anton stays picker-selected, but his only transfer is untoggled, so
+		// he appears in no transfer while the Berta-to-Cäsar cash row remains.
+		await fireEvent.click(screen.getByRole('checkbox', { name: /Zollgasse/ }));
+
+		expect(screen.getByRole('button', { name: 'Gegenangebot senden' })).toBeDisabled();
+		expect(screen.getByText('Der aktive Spieler muss im Angebot vorkommen.')).toBeInTheDocument();
+	});
+
+	it('disables counter submit when the viewer drops out of the new transfers', async () => {
+		tradeUI.counterRespond = 'trade-1';
+		const offer = openOffer();
+		offer.transfers = [
+			{ from: 0, to: 1, kind: 'tile', tile: 1 },
+			{ from: 1, to: 2, kind: 'cash', cash: 10 }
+		];
+		const g = game([offer]);
+		render(TradePanel, { game: g, me: g.players[1], onIntent: vi.fn() });
+
+		await waitFor(() =>
+			expect((screen.getByRole('checkbox', { name: 'Anton' }) as HTMLInputElement).checked).toBe(true)
+		);
+		await fireEvent.change(screen.getByLabelText('Empfänger für Zollgasse'), {
+			target: { value: '2' }
+		});
+		await fireEvent.click(screen.getByRole('button', { name: 'Bargeldposition entfernen' }));
+
+		expect(screen.getByRole('button', { name: 'Gegenangebot senden' })).toBeDisabled();
+		expect(screen.getByText('Du bist in diesem Angebot nicht beteiligt.')).toBeInTheDocument();
 	});
 
 	it('disables counter submit after unchecking the current player', async () => {
@@ -339,6 +446,107 @@ describe('TradePanel turn gating', () => {
 		);
 		await fireEvent.click(screen.getByRole('checkbox', { name: 'Cäsar' }));
 		expect(screen.getByRole('button', { name: 'Gegenangebot senden' })).toBeEnabled();
+	});
+});
+
+describe('TradePanel draft persistence', () => {
+	it('survives unmount and remount', async () => {
+		const g = game();
+		const first = render(TradePanel, { game: g, me: g.players[0], onIntent: vi.fn() });
+
+		await fireEvent.click(screen.getByRole('checkbox', { name: 'Berta' }));
+		await fireEvent.click(screen.getByRole('checkbox', { name: /Zollgasse/ }));
+		await fireEvent.click(screen.getAllByRole('button', { name: '+ Bargeld' })[0]);
+		await fireEvent.input(screen.getByLabelText('Bargeldbetrag von Anton'), {
+			target: { value: '100' }
+		});
+
+		first.unmount();
+		const g2 = game();
+		render(TradePanel, { game: g2, me: g2.players[0], onIntent: vi.fn() });
+
+		expect((screen.getByRole('checkbox', { name: 'Berta' }) as HTMLInputElement).checked).toBe(true);
+		expect(
+			(screen.getByRole('checkbox', { name: /Zollgasse/ }) as HTMLInputElement).checked
+		).toBe(true);
+		expect((screen.getByLabelText('Bargeldbetrag von Anton') as HTMLInputElement).value).toBe(
+			'100'
+		);
+	});
+
+	it('keeps counterTo across a remount', async () => {
+		tradeUI.counterRespond = 'trade-1';
+		const g = game([openOffer()]);
+		const first = render(TradePanel, { game: g, me: g.players[1], onIntent: vi.fn() });
+
+		await waitFor(() =>
+			expect((screen.getByRole('checkbox', { name: 'Anton' }) as HTMLInputElement).checked).toBe(true)
+		);
+
+		first.unmount();
+		const g2 = game([openOffer()]);
+		render(TradePanel, { game: g2, me: g2.players[1], onIntent: vi.fn() });
+
+		expect(screen.getByRole('button', { name: 'Gegenangebot senden' })).toBeInTheDocument();
+		expect((screen.getByRole('checkbox', { name: 'Anton' }) as HTMLInputElement).checked).toBe(true);
+	});
+
+	it('never clears the draft on submit', async () => {
+		const onIntent = vi.fn();
+		const g = game();
+		render(TradePanel, { game: g, me: g.players[0], onIntent });
+
+		await fireEvent.click(screen.getByRole('checkbox', { name: 'Berta' }));
+		await fireEvent.click(screen.getByRole('checkbox', { name: /Zollgasse/ }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Angebot senden' }));
+
+		expect(onIntent).toHaveBeenCalledTimes(1);
+		expect(
+			(screen.getByRole('checkbox', { name: /Zollgasse/ }) as HTMLInputElement).checked
+		).toBe(true);
+	});
+
+	it('manual reset clears a fresh draft', async () => {
+		const g = game();
+		render(TradePanel, { game: g, me: g.players[0], onIntent: vi.fn() });
+
+		await fireEvent.click(screen.getByRole('checkbox', { name: 'Berta' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Zurücksetzen' }));
+
+		expect((screen.getByRole('checkbox', { name: 'Berta' }) as HTMLInputElement).checked).toBe(false);
+		expect(screen.getByRole('button', { name: 'Angebot senden' })).toBeDisabled();
+		expect(tradeUI.selectedSeats).toEqual([]);
+	});
+
+	it('manual reset clears a counter draft', async () => {
+		tradeUI.counterRespond = 'trade-1';
+		const g = game([openOffer()]);
+		render(TradePanel, { game: g, me: g.players[1], onIntent: vi.fn() });
+
+		await waitFor(() =>
+			expect((screen.getByRole('checkbox', { name: 'Anton' }) as HTMLInputElement).checked).toBe(true)
+		);
+		await fireEvent.click(screen.getByRole('button', { name: 'Zurücksetzen' }));
+
+		expect(screen.getByRole('button', { name: 'Angebot senden' })).toBeInTheDocument();
+		expect(tradeUI.counterTo).toBeNull();
+	});
+
+	it('starting a new counter replaces the draft', async () => {
+		const g = game([openOffer()]);
+		render(TradePanel, { game: g, me: g.players[1], onIntent: vi.fn() });
+
+		// Dirty the fresh form first: only Cäsar selected, Anton untouched.
+		await fireEvent.click(screen.getByRole('checkbox', { name: 'Cäsar' }));
+		expect((screen.getByRole('checkbox', { name: 'Anton' }) as HTMLInputElement).checked).toBe(false);
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Gegenangebot' }));
+
+		await waitFor(() =>
+			expect((screen.getByRole('checkbox', { name: 'Anton' }) as HTMLInputElement).checked).toBe(true)
+		);
+		expect(screen.getByRole('button', { name: 'Gegenangebot senden' })).toBeInTheDocument();
+		expect((screen.getByLabelText('Bargeldbetrag von Anton') as HTMLInputElement).value).toBe('50');
 	});
 });
 

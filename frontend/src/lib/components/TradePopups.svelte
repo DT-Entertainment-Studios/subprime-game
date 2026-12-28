@@ -93,7 +93,7 @@
 							>
 								Ablehnen
 							</button>
-							<button class="plain" disabled={!preRoll} onclick={() => { tradeUI.requestCounter(trade.id); dismiss(trade.id); }}>
+							<button class="plain" onclick={() => { tradeUI.requestCounter(trade.id); dismiss(trade.id); }}>
 								Gegenangebot
 							</button>
 							<button

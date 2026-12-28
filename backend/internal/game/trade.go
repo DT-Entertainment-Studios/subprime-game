@@ -67,11 +67,14 @@ func (g *Game) ProposeTrade(from int, in TradeInput) (string, error) {
 			return "", g.fail("not_your_turn", "Du bist nicht am Zug.")
 		}
 	} else {
-		if from != g.Current {
-			return "", g.fail("not_your_turn", "Du bist nicht am Zug.")
-		}
+		// Fresh creation mirrors the counter gate: phase first, then the
+		// current player must be among the transfer participants. Any
+		// proposer who takes part (validateTransfers) may send.
 		if !g.isPreFirstRoll() {
 			return "", g.fail("wrong_phase", "Der aktive Spieler kann erst vor dem Würfeln handeln.")
+		}
+		if !g.involvesCurrent(participants) {
+			return "", g.fail("not_your_turn", "Du bist nicht am Zug.")
 		}
 		for _, t := range g.Trades {
 			if t.Status == TradeOpen && sameParticipants(t.Participants, participants) {

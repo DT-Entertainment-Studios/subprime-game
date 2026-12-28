@@ -1243,9 +1243,8 @@ func TestTradeRejectsDuplicateTile(t *testing.T) {
 func TestTradeRequiresProposerParticipant(t *testing.T) {
 	g, _ := newTestGame(t, 3)
 	g.Tiles[1].Owner = 0
-	if _, err := g.ProposeTrade(2, TradeInput{Transfers: []TradeTransfer{tradeTile(0, 1, 1)}}); err == nil {
-		t.Error("ProposeTrade() = nil, want error when the proposer is not part of the deal")
-	}
+	_, err := g.ProposeTrade(2, TradeInput{Transfers: []TradeTransfer{tradeTile(0, 1, 1)}})
+	assertRuleCode(t, err, "invalid_trade")
 }
 
 func TestTradePendingWithSameParticipants(t *testing.T) {
@@ -1254,8 +1253,8 @@ func TestTradePendingWithSameParticipants(t *testing.T) {
 		t.Fatalf("ProposeTrade() error = %v", err)
 	}
 	// The current player proposing again (still pre-roll) reaches the
-	// duplicate-offer check; a non-current proposer would now fail earlier
-	// at the fresh-trade gate.
+	// duplicate-offer check. The fresh participant window also admits
+	// non-current proposers pre-roll (see TestFreshTradeParticipantWindow).
 	_, err := g.ProposeTrade(0, TradeInput{Transfers: []TradeTransfer{
 		tradeCash(0, 1, 5),
 	}})
@@ -2108,17 +2107,68 @@ func TestAutopilotGuardDuringDebt(t *testing.T) {
 	}
 }
 
-func TestFreshTradeRequiresCurrentPreRoll(t *testing.T) {
-	g, _ := newTestGame(t, 3)
-	// A trade between the two non-current players is blocked (AC1).
-	_, err := g.ProposeTrade(1, TradeInput{Transfers: []TradeTransfer{tradeCash(1, 2, 10)}})
-	assertRuleCode(t, err, "not_your_turn")
-	// A non-current proposer involving the current player is blocked too.
-	_, err = g.ProposeTrade(1, TradeInput{Transfers: []TradeTransfer{tradeCash(1, 0, 10)}})
-	assertRuleCode(t, err, "not_your_turn")
-	// The current player pre-roll may still propose (AC5).
-	if _, err := g.ProposeTrade(0, TradeInput{Transfers: []TradeTransfer{tradeCash(0, 1, 10)}}); err != nil {
-		t.Fatalf("ProposeTrade() by current pre-roll error = %v", err)
+func TestFreshTradeParticipantWindow(t *testing.T) {
+	// Pre-roll, current excluded from the transfers: blocked.
+	{
+		g, _ := newTestGame(t, 3)
+		_, err := g.ProposeTrade(1, TradeInput{Transfers: []TradeTransfer{tradeCash(1, 2, 10)}})
+		assertRuleCode(t, err, "not_your_turn")
+	}
+	// Pre-roll, non-current proposer including the current player: allowed.
+	{
+		g, _ := newTestGame(t, 3)
+		id, err := g.ProposeTrade(1, TradeInput{Transfers: []TradeTransfer{tradeCash(1, 0, 10)}})
+		if err != nil {
+			t.Fatalf("ProposeTrade() by non-current incl. current error = %v", err)
+		}
+		offer := g.openTradeByID(id)
+		if offer == nil || !slices.Equal(offer.Participants, []int{0, 1}) || !slices.Equal(offer.Accepted, []int{1}) {
+			t.Errorf("offer = %+v, want participants [0 1] accepted [1]", offer)
+		}
+	}
+	// Pre-roll, current proposer: allowed.
+	{
+		g, _ := newTestGame(t, 3)
+		if _, err := g.ProposeTrade(0, TradeInput{Transfers: []TradeTransfer{tradeCash(0, 1, 10)}}); err != nil {
+			t.Fatalf("ProposeTrade() by current pre-roll error = %v", err)
+		}
+	}
+	// Fresh jail window, non-current proposer including the current player: allowed.
+	{
+		g, _ := newTestGame(t, 3)
+		g.Players[0].InJail = true
+		g.Players[0].Position = 10
+		g.TurnPhase = TurnAwaitingJail
+		g.rolledThisTurn = false
+		if _, err := g.ProposeTrade(1, TradeInput{Transfers: []TradeTransfer{tradeCash(1, 0, 10)}}); err != nil {
+			t.Fatalf("ProposeTrade() in fresh jail by non-current error = %v", err)
+		}
+	}
+	// Post-roll, non-current proposer including the current player: blocked.
+	{
+		g, _ := newTestGame(t, 3)
+		g.rolledThisTurn = true
+		_, err := g.ProposeTrade(1, TradeInput{Transfers: []TradeTransfer{tradeCash(1, 0, 10)}})
+		assertRuleCode(t, err, "wrong_phase")
+	}
+	// Post-roll, current excluded: wrong_phase. Deliberate precedence pin:
+	// the fresh branch mirrors the counter branch (phase before turn), so a
+	// request failing both conditions reports wrong_phase, not not_your_turn.
+	{
+		g, _ := newTestGame(t, 3)
+		g.rolledThisTurn = true
+		_, err := g.ProposeTrade(1, TradeInput{Transfers: []TradeTransfer{tradeCash(1, 2, 10)}})
+		assertRuleCode(t, err, "wrong_phase")
+	}
+	// Duplicate pending across actors: a non-current-created offer blocks a
+	// second offer for the same participant set by the current player.
+	{
+		g, _ := newTestGame(t, 3)
+		if _, err := g.ProposeTrade(1, TradeInput{Transfers: []TradeTransfer{tradeCash(1, 0, 10)}}); err != nil {
+			t.Fatalf("first ProposeTrade() error = %v", err)
+		}
+		_, err := g.ProposeTrade(0, TradeInput{Transfers: []TradeTransfer{tradeCash(0, 1, 10)}})
+		assertRuleCode(t, err, "trade_pending")
 	}
 }
 

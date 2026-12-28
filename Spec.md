@@ -323,14 +323,16 @@ positive `amount`. The loader refuses to start on an invalid catalog.
 
 Each turn is a sequence of phases driven by the server:
 
-1. **Pre-turn (open window)** — the active player may build houses/hotels (4.6) and
-   propose trades (4.8) only *before their first roll of the turn*: in `awaiting_roll`
-   at turn start, or in `awaiting_jail` before the jail roll. The jail roll counts as
-   the first roll, and the re-roll granted by a double does not reopen the window.
-   Accepting a trade or countering requires the active player to be a participant
-   (for a counter-offer: of the new counter trade) and pre-first-roll; the acting
-   player need not be active. Rejecting an offer and withdrawing one's own offer are
-   always possible outside the debt phase. An unanswered offer lapses at the roll.
+1. **Pre-turn (open window)** — the active player may build houses/hotels (4.6)
+   only *before their first roll of the turn*: in `awaiting_roll` at turn
+   start, or in `awaiting_jail` before the jail roll. The jail roll counts as
+   the first roll, and the re-roll granted by a double does not reopen the
+   window. Only as long as the active player is among its participants (for a
+   counter-offer: of the new counter trade) and is still pre-first-roll may
+   any participant of the deal propose a fresh trade and may a trade be
+   accepted or countered; the acting player need not be active. Rejecting an
+   offer and withdrawing one's own offer are always possible outside the debt
+   phase. An unanswered offer lapses at the roll.
    This applies to every participant of a multi-player trade, not only a single counterpart.
 2. **Roll** — the player rolls two dice (server-side, seeded from the system CSPRNG).
    Three doubles in a row send the player to jail; doubles grant another turn.
@@ -468,11 +470,12 @@ the client shows. There are no silent fallbacks.
 
 ### 4.8 Trading
 
-- Trading happens **before the first roll** (Subprime rule): only the active player
-  may create a new trade, and only in their pre-turn window (`awaiting_roll` before
-  rolling, or `awaiting_jail` before the jail roll). There are no off-turn trades
-  between non-active players, and the re-roll after a double does not reopen trade
-  creation. Accepting an offer requires the active player to be a participant of
+- Trading happens **before the first roll** (Subprime rule): any participant
+  of a deal may create a new trade as long as the active player is among its
+  participants, and only while the active player is in their pre-turn window
+  (`awaiting_roll` before rolling, or `awaiting_jail` before the jail roll).
+  A deal that does not include the active player cannot be created, and the
+  re-roll after a double does not reopen trade creation. Accepting an offer requires the active player to be a participant of
   that offer and pre-first-roll; the accepting player need not be active.
   Counter-offers are gated on the *new* counter trade's participants: the active
   player must be among them and pre-first-roll, so on their own pre-roll turn a
@@ -682,8 +685,7 @@ The following are fixed for v1.0 and shown in the lobby:
   or `buyAlways` is off, it stops. It never declines an offer and therefore never starts
   an auction.
 - **Jail (`Werkstatt`)**: `pay` uses a held get-out-of-jail card first and otherwise pays
-  the fine if it is affordable; `roll` attempts a double (after the third failed
-  attempt with a card held, it uses the card, otherwise pays, per 4.10); `none` stops.
+  the fine if it is affordable; `roll` attempts a double; `none` stops.
   A selected option that cannot be executed stops it.
 - **Building**: only in `awaiting_roll`, only in complete, unmortgaged color groups listed
   in `buildGroups`, and only while `cash − build cost ≥ liquidity` — the single shared
@@ -1018,9 +1020,7 @@ Why each open point was resolved the way it was.
 - **Hotel sell-back**: refunds `floor(buildCost / 2) × 1` and leaves the street with four
   houses. The earlier ×5 draft valued the refund at five houses and double-counted the four
   houses that were already paid for and returned to the bank when the hotel was built.
-- **Jail exit**: leaving jail (by a double, or after the mandatory 50 GE fine on the third
-  failed attempt) moves the player by the dice rolled in that turn; a jail-exit double grants
-  no extra turn.
+- **Jail exit**: leaving jail moves the player by the dice rolled in that turn. A jail-exit by a double grants no extra turn.
 - **Utility share scope**: only the rent of the rosa/orange/rot/gelb streets flows to the
   Elektrizitätswerk / Wasserwerk — not the rent of the other color groups, Tankstellen or
   utilities. The share is also skipped entirely when the matching utility is unowned,
