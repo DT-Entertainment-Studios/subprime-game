@@ -65,6 +65,7 @@ function game(events: GameEvent[]): GameState {
 		turnPhase: 'awaiting_roll',
 		dice: [1, 2],
 		doubles: 0,
+		hasRolled: false,
 		trades: [],
 		events,
 		winner: -1

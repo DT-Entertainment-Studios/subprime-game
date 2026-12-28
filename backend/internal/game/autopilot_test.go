@@ -876,27 +876,28 @@ func TestAutopilotIncomingTradeStops(t *testing.T) {
 	enableAutopilot(t, g, 0, AutopilotSettings{BuyAlways: true})
 	enableAutopilot(t, g, 1, AutopilotSettings{BuyAlways: true})
 
-	if _, err := g.ProposeTrade(1, TradeInput{Transfers: []TradeTransfer{
-		tradeCash(1, 0, 10),
+	// Fresh trades require the current player (seat 0) as proposer.
+	if _, err := g.ProposeTrade(0, TradeInput{Transfers: []TradeTransfer{
+		tradeCash(0, 1, 10),
 	}}); err != nil {
 		t.Fatalf("ProposeTrade() error = %v", err)
 	}
-	if g.Players[0].Autopilot.Enabled {
+	if g.Players[1].Autopilot.Enabled {
 		t.Error("recipient autopilot still enabled after an incoming offer")
 	}
-	if !g.Players[1].Autopilot.Enabled {
+	if !g.Players[0].Autopilot.Enabled {
 		t.Error("proposer autopilot was disabled by its own offer")
 	}
 	off := lastEvent(g, "autopilot_off")
-	if off == nil || off.Player != 0 || off.Reason != AutopilotStopTradeOffer {
-		t.Fatalf("autopilot_off = %+v, want player 0 with reason %q", off, AutopilotStopTradeOffer)
+	if off == nil || off.Player != 1 || off.Reason != AutopilotStopTradeOffer {
+		t.Fatalf("autopilot_off = %+v, want player 1 with reason %q", off, AutopilotStopTradeOffer)
 	}
 
 	// Re-enabling while the offer is still open is allowed.
-	if err := g.SetAutopilot(0, AutopilotSettings{Enabled: true, BuyAlways: true, Jail: AutopilotJailNone}); err != nil {
+	if err := g.SetAutopilot(1, AutopilotSettings{Enabled: true, BuyAlways: true, Jail: AutopilotJailNone}); err != nil {
 		t.Fatalf("SetAutopilot() while a trade is open error = %v", err)
 	}
-	if !g.Players[0].Autopilot.Enabled {
+	if !g.Players[1].Autopilot.Enabled {
 		t.Error("autopilot not enabled after re-enabling with an open trade")
 	}
 }
@@ -1073,5 +1074,103 @@ func TestAutopilotDisconnectedSeat(t *testing.T) {
 	}
 	if got := countEvents(g, "roll"); got != 1 {
 		t.Errorf("rolls = %d, want 1", got)
+	}
+}
+
+func TestAutopilotJailThirdFailureChoice(t *testing.T) {
+	t.Run("roll mode uses the card at the pause", func(t *testing.T) {
+		g, clock := newTestGame(t, 2)
+		g.Players[0].InJail = true
+		g.Players[0].Position = 10
+		g.Players[0].JailAttempts = 2
+		g.Players[0].Cash = 1500
+		g.Players[0].JailCards = []string{"chance-jail-free"}
+		g.Tiles[13].Owner = 0
+		g.TurnPhase = TurnAwaitingJail
+		setDice(g, 1, 2)
+		enableAutopilot(t, g, 0, AutopilotSettings{Jail: AutopilotJailRoll})
+
+		clock.Advance(autopilotDelay)
+		if !g.Tick(clock.Now()) {
+			t.Fatal("first Tick() = false, want true")
+		}
+		if g.Players[0].JailAttempts != 3 || g.Players[0].Cash != 1500 || len(g.Players[0].JailCards) != 1 || g.Current != 0 {
+			t.Fatalf("after the third failure: player = %+v current = %d, want the paused choice", g.Players[0], g.Current)
+		}
+
+		clock.Advance(autopilotDelay)
+		if !g.Tick(clock.Now()) {
+			t.Fatal("second Tick() = false, want true")
+		}
+		if g.Players[0].InJail || len(g.Players[0].JailCards) != 0 {
+			t.Errorf("player = %+v, want card used and out of jail", g.Players[0])
+		}
+		if g.Players[0].Position != 13 {
+			t.Errorf("position = %d, want 13 (third roll)", g.Players[0].Position)
+		}
+		if g.Players[0].Cash != 1500 {
+			t.Errorf("cash = %d, want 1500 (card instead of the fine)", g.Players[0].Cash)
+		}
+		if g.Current != 1 {
+			t.Errorf("current = %d, want 1", g.Current)
+		}
+	})
+
+	t.Run("roll mode without a card keeps the forced pay", func(t *testing.T) {
+		g, clock := newTestGame(t, 2)
+		g.Players[0].InJail = true
+		g.Players[0].Position = 10
+		g.Players[0].JailAttempts = 2
+		g.Players[0].Cash = 1500
+		g.Tiles[13].Owner = 0
+		g.TurnPhase = TurnAwaitingJail
+		setDice(g, 1, 2)
+		enableAutopilot(t, g, 0, AutopilotSettings{Jail: AutopilotJailRoll})
+
+		clock.Advance(autopilotDelay)
+		if !g.Tick(clock.Now()) {
+			t.Fatal("Tick() = false, want true")
+		}
+		if g.Players[0].Cash != 1450 {
+			t.Errorf("cash = %d, want 1450 (forced pay)", g.Players[0].Cash)
+		}
+		if g.Players[0].Position != 13 || g.Current != 1 {
+			t.Errorf("position/current = %d/%d, want 13/1", g.Players[0].Position, g.Current)
+		}
+	})
+}
+
+func TestAutopilotSkipsBuildAfterDouble(t *testing.T) {
+	g, clock := newTestGame(t, 2)
+	g.Tiles[1].Owner = 0
+	g.Tiles[3].Owner = 0
+	g.Tiles[6].Owner = 0
+	g.Players[0].Position = 1
+	// A real double puts the player in the re-roll window (own tile, no decision).
+	setDice(g, 1, 1)
+	if err := g.Roll(0); err != nil {
+		t.Fatalf("Roll() error = %v", err)
+	}
+	if g.Current != 0 || g.TurnPhase != TurnAwaitingRoll || !g.rolledThisTurn {
+		t.Fatalf("after the double: current = %d phase = %q rolled = %v", g.Current, g.TurnPhase, g.rolledThisTurn)
+	}
+	setDice(g, 1, 2) // 3 -> 6, own tile
+	enableAutopilot(t, g, 0, AutopilotSettings{BuildGroups: []string{"braun"}})
+
+	clock.Advance(autopilotDelay)
+	if !g.Tick(clock.Now()) {
+		t.Fatal("Tick() = false, want true")
+	}
+	if got := g.Tiles[1].Houses + g.Tiles[3].Houses; got != 0 {
+		t.Errorf("houses = %d, want 0 (no build in the re-roll window)", got)
+	}
+	if g.Players[0].Cash != 1500 {
+		t.Errorf("cash = %d, want 1500 (no build cost)", g.Players[0].Cash)
+	}
+	if got := countEvents(g, "roll"); got != 2 {
+		t.Errorf("rolls = %d, want 2 (autopilot fell through to the roll)", got)
+	}
+	if g.Current != 1 {
+		t.Errorf("current = %d, want 1 after the fallback roll", g.Current)
 	}
 }

@@ -76,6 +76,7 @@ function game(mortgaged = false): GameState {
 		turnPhase: 'awaiting_roll',
 		dice: [3, 4],
 		doubles: 0,
+		hasRolled: false,
 		trades: [],
 		events: [],
 		winner: -1
@@ -276,6 +277,84 @@ describe('EstatePanel', () => {
 		expect(screen.queryByRole('button', { name: /Hypothek/ })).toBeNull();
 		expect(screen.getByRole('button', { name: 'Haus verkaufen' })).toBeDisabled();
 		expect(screen.getByRole('button', { name: 'An Bank (0 GE)' })).toBeEnabled();
+	});
+
+	it('gates building and unmortgaging to the pre-first-roll window', () => {
+		const cases: Array<{ name: string; mutate: (g: GameState) => void; wantBuild: boolean }> = [
+			{
+				name: 'fresh awaiting_roll enables Bauen',
+				mutate: () => {},
+				wantBuild: true
+			},
+			{
+				name: 'hasRolled disables Bauen',
+				mutate: (g) => {
+					g.hasRolled = true;
+				},
+				wantBuild: false
+			},
+			{
+				name: 'fresh awaiting_jail enables Bauen',
+				mutate: (g) => {
+					g.turnPhase = 'awaiting_jail';
+				},
+				wantBuild: true
+			},
+			{
+				name: 'awaiting_jail after rolling disables Bauen',
+				mutate: (g) => {
+					g.turnPhase = 'awaiting_jail';
+					g.hasRolled = true;
+				},
+				wantBuild: false
+			}
+		];
+		for (const tc of cases) {
+			const g = gameWithLevels(0, 0);
+			tc.mutate(g);
+			const { unmount } = render(EstatePanel, {
+				game: g,
+				me: player(),
+				isMyTurn: true,
+				isDebtor: false,
+				onIntent: () => {}
+			});
+			const buildButtons = screen.getAllByRole('button', { name: 'Bauen (50 GE)' });
+			expect(buildButtons).toHaveLength(2);
+			for (const button of buildButtons) {
+				if (tc.wantBuild) expect(button, tc.name).toBeEnabled();
+				else expect(button, tc.name).toBeDisabled();
+			}
+			unmount();
+		}
+	});
+
+	it('mirrors the estate window for Ablösen and keeps Hypothek on the money window', () => {
+		const fresh = game(true);
+		fresh.tiles[2] = { owner: 0, houses: 0, mortgaged: false };
+		const first = render(EstatePanel, {
+			game: fresh,
+			me: player(),
+			isMyTurn: true,
+			isDebtor: false,
+			onIntent: () => {}
+		});
+		expect(screen.getByRole('button', { name: 'Ablösen (36 GE)' })).toBeEnabled();
+		first.unmount();
+
+		const rolled = game(true);
+		rolled.tiles[2] = { owner: 0, houses: 0, mortgaged: false };
+		rolled.hasRolled = true;
+		render(EstatePanel, {
+			game: rolled,
+			me: player(),
+			isMyTurn: true,
+			isDebtor: false,
+			onIntent: () => {}
+		});
+		expect(screen.getByRole('button', { name: 'Ablösen (36 GE)' })).toBeDisabled();
+		// The money window is unchanged: mortgaging another field stays enabled.
+		expect(screen.getByRole('button', { name: 'Hypothek (30 GE)' })).toBeEnabled();
 	});
 
 	it('renders no building buttons for tiles without a build value', () => {

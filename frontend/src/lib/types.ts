@@ -183,6 +183,8 @@ export interface GameState {
 	turnPhase: TurnPhase;
 	dice: [number, number];
 	doubles: number;
+	/** True once the current player has rolled this turn (backend-authoritative). */
+	hasRolled: boolean;
 	pending?: PendingPurchase;
 	auction?: Auction;
 	trades: TradeOffer[];

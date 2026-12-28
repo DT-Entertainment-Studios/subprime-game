@@ -1,8 +1,8 @@
 <script lang="ts">
 	import type { BoardTile, GameState, Intent, Player, TradeOffer, TradeTransfer } from '#lib/types';
-	import { formatMoney, groupColor, groupLabel, STREET_GROUPS, tokenColor } from '#lib/format';
+	import { formatMoney, groupColor, groupLabel, isPreFirstRoll, STREET_GROUPS, tokenColor } from '#lib/format';
 	import { CARD_COLOR, joinSeats, tradeTransferItem, tradeTransfersBySender } from '#lib/trade';
-	import { tradeUI } from '#lib/trade-ui.svelte';
+	import { tradeUI, type CashRow } from '#lib/trade-ui.svelte';
 	import TradeChips from './TradeChips.svelte';
 	import TradeDetails from './TradeDetails.svelte';
 	import IconGasStation from '@tabler/icons-svelte/icons/gas-station';
@@ -21,29 +21,15 @@
 		onIntent: (intent: Intent) => void;
 	} = $props();
 
-	interface CashRow {
-		id: number;
-		from: number;
-		to: number;
-		amount: number;
-	}
-
-	// Selected co-players; "me" is always part of the deal. Every selected
-	// object stores the seat it goes to.
-	let selectedSeats = $state<number[]>([]);
-	let tileTargets = $state<Record<string, number>>({});
-	let cardTargets = $state<Record<string, number>>({});
-	let cashRows = $state<CashRow[]>([]);
-	/** Id of the open offer replaced on submit (counter-offer mode). */
-	let counterTo = $state<string | null>(null);
-	let nextCashId = 0;
+	// The form draft (tradeUI.selectedSeats, tradeUI.tileTargets, tradeUI.cardTargets, tradeUI.cashRows,
+	// tradeUI.counterTo) lives in the tradeUI store so it survives unmount on close.
 
 	let panelEl: HTMLElement | undefined = $state();
 
 	const partners = $derived(game.players.filter((p) => p.seat !== me.seat && !p.bankrupt));
 	const openTrades = $derived(game.trades.filter((t) => t.status === 'open'));
 	const participants = $derived(
-		[me.seat, ...selectedSeats]
+		[me.seat, ...tradeUI.selectedSeats]
 			.filter((seat) => game.players[seat] && !game.players[seat].bankrupt)
 			.filter((seat, i, all) => all.indexOf(seat) === i)
 			.sort((a, b) => a - b)
@@ -54,14 +40,14 @@
 	// produces an invalid offer.
 	const transfers = $derived.by(() => {
 		const list: TradeTransfer[] = [];
-		for (const [key, to] of Object.entries(tileTargets)) {
+		for (const [key, to] of Object.entries(tradeUI.tileTargets)) {
 			const tile = Number(key);
 			const state = game.tiles[tile];
 			if (!state || state.houses > 0) continue;
 			if (!participants.includes(state.owner) || !participants.includes(to)) continue;
 			list.push({ from: state.owner, to, kind: 'tile', tile });
 		}
-		for (const [key, to] of Object.entries(cardTargets)) {
+		for (const [key, to] of Object.entries(tradeUI.cardTargets)) {
 			const [fromRaw, slotRaw] = key.split(':');
 			const from = Number(fromRaw);
 			const slot = Number(slotRaw);
@@ -69,7 +55,7 @@
 			if (slot >= (game.players[from]?.jailCards ?? 0)) continue;
 			list.push({ from, to, kind: 'card', cards: 1 });
 		}
-		for (const row of cashRows) {
+		for (const row of tradeUI.cashRows) {
 			if (row.amount <= 0) continue;
 			if (!participants.includes(row.from) || !participants.includes(row.to)) continue;
 			list.push({ from: row.from, to: row.to, kind: 'cash', cash: row.amount });
@@ -77,9 +63,15 @@
 		return list;
 	});
 
+	// Seats that actually appear in a transfer (sender or recipient), unlike
+	// the picker-selected participants above.
+	const effectiveParticipants = $derived.by(() =>
+		[...new Set(transfers.flatMap((t) => [t.from, t.to]))].sort((a, b) => a - b)
+	);
+
 	const cashTotals = $derived.by(() => {
 		const totals: Record<number, number> = {};
-		for (const row of cashRows) {
+		for (const row of tradeUI.cashRows) {
 			if (row.amount > 0) totals[row.from] = (totals[row.from] ?? 0) + row.amount;
 		}
 		return totals;
@@ -91,7 +83,26 @@
 			.filter(({ seat, sum }) => sum > (game.players[seat]?.cash ?? 0))
 	);
 
-	const canSubmit = $derived(participants.length >= 2 && transfers.length > 0 && overspent.length === 0);
+	const preRoll = $derived(isPreFirstRoll(game));
+	const canSubmit = $derived(
+		participants.length >= 2 &&
+			transfers.length > 0 &&
+			overspent.length === 0 &&
+			preRoll &&
+			effectiveParticipants.includes(game.current) &&
+			effectiveParticipants.includes(me.seat)
+	);
+
+	/** Why sending is currently blocked, or null when no transfer exists yet. */
+	const sendHint = $derived.by(() => {
+		if (transfers.length === 0) return null;
+		if (!effectiveParticipants.includes(me.seat))
+			return 'Du bist in diesem Angebot nicht beteiligt.';
+		if (!effectiveParticipants.includes(game.current))
+			return 'Der aktive Spieler muss im Angebot vorkommen.';
+		if (!preRoll) return 'Senden kannst du nur vor dem ersten Wurf des aktiven Spielers.';
+		return null;
+	});
 
 	interface TradeSection {
 		key: string;
@@ -130,10 +141,10 @@
 	}
 
 	function sectionCount(section: TradeSection, seat: number): { have: number; total: number } {
-		let have = section.tiles.filter((t) => tileTargets[t.index] !== undefined).length;
+		let have = section.tiles.filter((t) => tradeUI.tileTargets[t.index] !== undefined).length;
 		if (section.cards > 0) {
 			for (let slot = 0; slot < section.cards; slot++) {
-				if (cardTargets[`${seat}:${slot}`] !== undefined) have++;
+				if (tradeUI.cardTargets[`${seat}:${slot}`] !== undefined) have++;
 			}
 		}
 		return { have, total: section.tiles.length + section.cards };
@@ -152,49 +163,49 @@
 	}
 
 	function toggleSeat(seat: number): void {
-		if (selectedSeats.includes(seat)) {
-			selectedSeats = selectedSeats.filter((s) => s !== seat);
+		if (tradeUI.selectedSeats.includes(seat)) {
+			tradeUI.selectedSeats = tradeUI.selectedSeats.filter((s) => s !== seat);
 			// A seat leaving the deal must not stay selected as giver or recipient.
-			for (const key of Object.keys(tileTargets)) {
+			for (const key of Object.keys(tradeUI.tileTargets)) {
 				const tile = Number(key);
-				if (tileTargets[key] === seat || game.tiles[tile]?.owner === seat) delete tileTargets[key];
+				if (tradeUI.tileTargets[key] === seat || game.tiles[tile]?.owner === seat) delete tradeUI.tileTargets[key];
 			}
-			for (const key of Object.keys(cardTargets)) {
-				if (cardTargets[key] === seat || Number(key.split(':')[0]) === seat) delete cardTargets[key];
+			for (const key of Object.keys(tradeUI.cardTargets)) {
+				if (tradeUI.cardTargets[key] === seat || Number(key.split(':')[0]) === seat) delete tradeUI.cardTargets[key];
 			}
-			cashRows = cashRows.filter((row) => row.from !== seat && row.to !== seat);
+			tradeUI.cashRows = tradeUI.cashRows.filter((row) => row.from !== seat && row.to !== seat);
 		} else {
-			selectedSeats = [...selectedSeats, seat];
+			tradeUI.selectedSeats = [...tradeUI.selectedSeats, seat];
 		}
 	}
 
 	function toggleTile(seat: number, tile: number): void {
 		const key = String(tile);
-		if (tileTargets[key] === undefined) tileTargets[key] = defaultRecipient(seat);
-		else delete tileTargets[key];
+		if (tradeUI.tileTargets[key] === undefined) tradeUI.tileTargets[key] = defaultRecipient(seat);
+		else delete tradeUI.tileTargets[key];
 	}
 
 	function toggleCard(seat: number, slot: number): void {
 		const key = `${seat}:${slot}`;
-		if (cardTargets[key] === undefined) cardTargets[key] = defaultRecipient(seat);
-		else delete cardTargets[key];
+		if (tradeUI.cardTargets[key] === undefined) tradeUI.cardTargets[key] = defaultRecipient(seat);
+		else delete tradeUI.cardTargets[key];
 	}
 
 	function addCashRow(from: number): void {
 		const to = availableCashRecipients(from)[0]?.seat;
 		if (to === undefined) return;
-		cashRows = [...cashRows, { id: nextCashId++, from, to, amount: 0 }];
+		tradeUI.cashRows = [...tradeUI.cashRows, { id: tradeUI.nextCashId++, from, to, amount: 0 }];
 	}
 
 	/** Cash recipients not already used by another cash row of this payer. */
 	function availableCashRecipients(from: number, exceptRow = -1): Player[] {
 		return recipients(from).filter(
-			(player) => !cashRows.some((row) => row.from === from && row.to === player.seat && row.id !== exceptRow)
+			(player) => !tradeUI.cashRows.some((row) => row.from === from && row.to === player.seat && row.id !== exceptRow)
 		);
 	}
 
 	function removeCashRow(id: number): void {
-		cashRows = cashRows.filter((row) => row.id !== id);
+		tradeUI.cashRows = tradeUI.cashRows.filter((row) => row.id !== id);
 	}
 
 	function parseAmount(raw: string): number {
@@ -203,7 +214,7 @@
 	}
 
 	function rowsFor(seat: number): CashRow[] {
-		return cashRows.filter((row) => row.from === seat);
+		return tradeUI.cashRows.filter((row) => row.from === seat);
 	}
 
 	function waitingFor(trade: TradeOffer): number[] {
@@ -211,11 +222,7 @@
 	}
 
 	function resetForm(): void {
-		selectedSeats = [];
-		tileTargets = {};
-		cardTargets = {};
-		cashRows = [];
-		counterTo = null;
+		tradeUI.resetDraft();
 	}
 
 	/**
@@ -226,9 +233,9 @@
 	function startCounter(trade: TradeOffer): void {
 		if (!trade.participants.includes(me.seat)) return;
 		resetForm();
-		counterTo = trade.id;
+		tradeUI.counterTo = trade.id;
 		const active = trade.participants.filter((seat) => seat >= 0 && seat < game.players.length && !game.players[seat].bankrupt);
-		selectedSeats = active.filter((seat) => seat !== me.seat);
+		tradeUI.selectedSeats = active.filter((seat) => seat !== me.seat);
 		const cardCursor: Record<number, number> = {};
 		for (const transfer of trade.transfers) {
 			if (!active.includes(transfer.from) || !active.includes(transfer.to)) continue;
@@ -237,7 +244,7 @@
 					const tile = transfer.tile ?? -1;
 					const state = game.tiles[tile];
 					if (state && state.owner === transfer.from && state.houses === 0) {
-						tileTargets[String(tile)] = transfer.to;
+						tradeUI.tileTargets[String(tile)] = transfer.to;
 					}
 					break;
 				}
@@ -246,16 +253,16 @@
 					for (let n = 0; n < (transfer.cards ?? 0); n++) {
 						const slot = cardCursor[transfer.from] ?? 0;
 						if (slot >= have) break;
-						cardTargets[`${transfer.from}:${slot}`] = transfer.to;
+						tradeUI.cardTargets[`${transfer.from}:${slot}`] = transfer.to;
 						cardCursor[transfer.from] = slot + 1;
 					}
 					break;
 				}
 				case 'cash': {
 					const amount = Math.max(0, transfer.cash ?? 0);
-					const existing = cashRows.find((row) => row.from === transfer.from && row.to === transfer.to);
+					const existing = tradeUI.cashRows.find((row) => row.from === transfer.from && row.to === transfer.to);
 					if (existing) existing.amount += amount;
-					else cashRows = [...cashRows, { id: nextCashId++, from: transfer.from, to: transfer.to, amount }];
+					else tradeUI.cashRows = [...tradeUI.cashRows, { id: tradeUI.nextCashId++, from: transfer.from, to: transfer.to, amount }];
 					break;
 				}
 			}
@@ -286,10 +293,10 @@
 			type: 'propose_trade',
 			trade: {
 				transfers,
-				...(counterTo ? { counterTo } : {})
+				...(tradeUI.counterTo ? { counterTo: tradeUI.counterTo } : {})
 			}
 		});
-		resetForm();
+		// The draft is intentionally kept: never auto-clear on send.
 	}
 
 	// The modal owns the viewport while it is open, like the tile card.
@@ -314,14 +321,14 @@
 		bind:this={panelEl}
 		role="dialog"
 		aria-modal="true"
-		aria-label={counterTo ? 'Gegenangebot' : 'Handel'}
+		aria-label={tradeUI.counterTo ? 'Gegenangebot' : 'Handel'}
 		tabindex="-1"
 	>
 		<header class="panel-head">
 			<div class="titles">
-				<h2>{counterTo ? 'Gegenangebot' : 'Handel'}</h2>
+				<h2>{tradeUI.counterTo ? 'Gegenangebot' : 'Handel'}</h2>
 				<p class="muted hint">
-					{#if counterTo}
+					{#if tradeUI.counterTo}
 						Du arbeitest ein offenes Angebot um. Beim Absenden wird es ersetzt und alle anderen müssen erneut zustimmen.
 					{:else}
 						Tausche Felder, Bargeld und Pannenhilfen mit beliebig vielen Spielern. Jeder ausgewählte Gegenstand braucht einen Empfänger.
@@ -357,7 +364,7 @@
 								<div class="row">
 									<button class="plain" onclick={() => onIntent({ type: 'respond_trade', tradeId: trade.id, accept: false })}>Ablehnen</button>
 									<button class="plain" onclick={() => startCounter(trade)}>Gegenangebot</button>
-									<button class="primary" onclick={() => onIntent({ type: 'respond_trade', tradeId: trade.id, accept: true })}>Annehmen</button>
+									<button class="primary" disabled={!preRoll || !trade.participants.includes(game.current)} onclick={() => onIntent({ type: 'respond_trade', tradeId: trade.id, accept: true })}>Annehmen</button>
 								</div>
 							{/if}
 						{:else}
@@ -370,16 +377,18 @@
 
 		<section class="builder">
 			<h3>Neues Angebot</h3>
+			{#if sendHint}<p class="muted hint">{sendHint}</p>{/if}
 			{#if partners.length === 0}
 				<p class="muted">Keine Mitspieler verfügbar.</p>
 			{:else}
+				<fieldset class="fresh-form">
 				<div class="participant-picker">
 					<span class="picker-label">Beteiligte</span>
 					{#each partners as player (player.seat)}
 						<label class="seat-check">
 							<input
 								type="checkbox"
-								checked={selectedSeats.includes(player.seat)}
+								checked={tradeUI.selectedSeats.includes(player.seat)}
 								onchange={() => toggleSeat(player.seat)}
 							/>
 							<span class="seat-dot" style="background: {tokenColor(player.color)}"></span>
@@ -424,12 +433,13 @@
 						</section>
 					{/if}
 				{/if}
+				</fieldset>
 
 				<div class="row foot">
 					<button class="plain" onclick={resetForm}>Zurücksetzen</button>
 					<button class="plain" onclick={close}>Schließen</button>
 					<button class="primary" disabled={!canSubmit} onclick={submit}>
-						{counterTo ? 'Gegenangebot senden' : 'Angebot senden'}
+						{tradeUI.counterTo ? 'Gegenangebot senden' : 'Angebot senden'}
 					</button>
 				</div>
 			{/if}
@@ -468,7 +478,7 @@
 								<label class="check">
 									<input
 										type="checkbox"
-										checked={tileTargets[tile.index] !== undefined}
+										checked={tradeUI.tileTargets[tile.index] !== undefined}
 										onchange={() => toggleTile(owner.seat, tile.index)}
 									/>
 									{#if tile.type === 'utility'}
@@ -483,13 +493,13 @@
 									<span class="check-label">{tile.name}</span>
 									<span class="price muted">{formatMoney(tile.price ?? 0)}</span>
 								</label>
-								{#if tileTargets[tile.index] !== undefined}
+								{#if tradeUI.tileTargets[tile.index] !== undefined}
 									<span class="to-label">an</span>
 									<select
 										class="recipient"
 										aria-label="Empfänger für {tile.name}"
-										value={tileTargets[tile.index]}
-										onchange={(e) => (tileTargets[tile.index] = Number(e.currentTarget.value))}
+										value={tradeUI.tileTargets[tile.index]}
+										onchange={(e) => (tradeUI.tileTargets[tile.index] = Number(e.currentTarget.value))}
 									>
 										{#each recipients(owner.seat) as player (player.seat)}
 											<option value={player.seat}>{player.name}</option>
@@ -506,19 +516,19 @@
 									<label class="check">
 										<input
 											type="checkbox"
-											checked={cardTargets[`${owner.seat}:${slot}`] !== undefined}
+											checked={tradeUI.cardTargets[`${owner.seat}:${slot}`] !== undefined}
 											onchange={() => toggleCard(owner.seat, slot)}
 										/>
 										<span class="badge icon small pass" title="Pannenhilfe"><IconTool stroke={2} /></span>
 										<span class="check-label">Pannenhilfe {section.cards > 1 ? slot + 1 : ''}</span>
 									</label>
-									{#if cardTargets[`${owner.seat}:${slot}`] !== undefined}
+									{#if tradeUI.cardTargets[`${owner.seat}:${slot}`] !== undefined}
 										<span class="to-label">an</span>
 										<select
 											class="recipient"
 											aria-label="Empfänger für Pannenhilfe {section.cards > 1 ? slot + 1 : ''}"
-											value={cardTargets[`${owner.seat}:${slot}`]}
-											onchange={(e) => (cardTargets[`${owner.seat}:${slot}`] = Number(e.currentTarget.value))}
+											value={tradeUI.cardTargets[`${owner.seat}:${slot}`]}
+											onchange={(e) => (tradeUI.cardTargets[`${owner.seat}:${slot}`] = Number(e.currentTarget.value))}
 										>
 											{#each recipients(owner.seat) as player (player.seat)}
 												<option value={player.seat}>{player.name}</option>
@@ -648,6 +658,13 @@
 		font-size: 14px; /* title-small, tokens.css:170 */
 		line-height: 20px;
 		font-weight: 500;
+	}
+
+	.fresh-form {
+		border: 0;
+		margin: 0;
+		padding: 0;
+		min-width: 0;
 	}
 
 	.offers {

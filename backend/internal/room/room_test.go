@@ -479,7 +479,7 @@ func TestSetAutopilotAllowedDuringDebt(t *testing.T) {
 	}}}), 403, "debt_outstanding")
 }
 
-func TestCounterTradeOutOfTurn(t *testing.T) {
+func TestCounterTradeDuringCurrentPreRollTurn(t *testing.T) {
 	m := newTestManager(t)
 	r, _ := m.Create("host", "Anna", "")
 	_, _ = r.Join("guest", "Ben", "")
@@ -500,19 +500,26 @@ func TestCounterTradeOutOfTurn(t *testing.T) {
 	if snap.Game.Current == 0 {
 		otherSeat = 1
 	}
-	// The active player proposes a cash trade before rolling.
-	if err := r.HandleIntent(activeID, Intent{Type: "propose_trade", Trade: &game.TradeInput{Transfers: []game.TradeTransfer{
+	// A fresh trade by the non-current player including the current player
+	// is allowed under the participant window (current pre-roll).
+	if err := r.HandleIntent(otherID, Intent{Type: "propose_trade", Trade: &game.TradeInput{Transfers: []game.TradeTransfer{
+		{From: otherSeat, To: snap.Game.Current, Kind: game.TradeCash, Cash: 5},
+	}}}); err != nil {
+		t.Fatalf("fresh propose_trade by non-current incl. current error = %v", err)
+	}
+	// The active player proposing the same participant set now hits the
+	// duplicate-offer check.
+	wantRuleError(t, r.HandleIntent(activeID, Intent{Type: "propose_trade", Trade: &game.TradeInput{Transfers: []game.TradeTransfer{
 		{From: snap.Game.Current, To: otherSeat, Kind: game.TradeCash, Cash: 20},
 		{From: otherSeat, To: snap.Game.Current, Kind: game.TradeCash, Cash: 10},
-	}}}); err != nil {
-		t.Fatalf("propose_trade error = %v", err)
-	}
+	}}}), "trade_pending")
 	snap = r.Snapshot(otherID)
 	if snap.Game == nil || len(snap.Game.Trades) != 1 {
 		t.Fatalf("trades = %+v", snap.Game)
 	}
 	id := snap.Game.Trades[0].ID
-	// The other player is not active and must still be able to counter.
+	// The other player is not active, but the current player is a participant
+	// of the new counter trade and pre-roll, so the counter reaches the engine.
 	counter := &game.TradeInput{Transfers: []game.TradeTransfer{
 		{From: otherSeat, To: snap.Game.Current, Kind: game.TradeCash, Cash: 10},
 		{From: snap.Game.Current, To: otherSeat, Kind: game.TradeCash, Cash: 20},

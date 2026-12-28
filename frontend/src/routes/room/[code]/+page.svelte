@@ -38,6 +38,9 @@
 			session.disconnect();
 			presence.disconnectRoom(code);
 			wakeLock.dispose();
+			tradeUI.resetDraft();
+			tradeUI.panelOpen = false;
+			tradeUI.counterRespond = null;
 		};
 	});
 
@@ -65,10 +68,14 @@
 	});
 
 	// SvelteKit reuses this component across room codes; a seat index from the
-	// old room must not stay focused in the new one.
+	// old room must not stay focused in the new one. The trade draft is
+	// room-scoped too, so it clears with the code change.
 	$effect(() => {
 		code;
 		selectedSeat = null;
+		tradeUI.resetDraft();
+		tradeUI.panelOpen = false;
+		tradeUI.counterRespond = null;
 	});
 
 	$effect(() => {

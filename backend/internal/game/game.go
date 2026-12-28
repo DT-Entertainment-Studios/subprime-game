@@ -206,11 +206,12 @@ type Game struct {
 	Events            []Event
 	Winner            int
 
-	extraTurn bool
-	turnOver  bool
-	Turn      int
-	eventSeq  int
-	now       time.Time
+	extraTurn      bool
+	turnOver       bool
+	rolledThisTurn bool
+	Turn           int
+	eventSeq       int
+	now            time.Time
 
 	rand            rng.Random
 	clock           func() time.Time
@@ -453,6 +454,13 @@ func (g *Game) requireTurnPhase(phase TurnPhase) error {
 		return g.fail("wrong_phase", "Diese Aktion ist jetzt nicht möglich.")
 	}
 	return nil
+}
+
+// isPreFirstRoll reports whether the current player is still before their
+// first dice roll of the turn, in the normal roll window or the workshop
+// window before the jail roll.
+func (g *Game) isPreFirstRoll() bool {
+	return !g.rolledThisTurn && (g.TurnPhase == TurnAwaitingRoll || g.TurnPhase == TurnAwaitingJail)
 }
 
 // PlayerIndex returns the index for a user id, or -1.

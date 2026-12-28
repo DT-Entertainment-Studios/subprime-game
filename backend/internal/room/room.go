@@ -546,8 +546,12 @@ func (r *Room) applyLocked(userID string, in Intent) error {
 			return forbidden("debt_outstanding", "Erst müssen die Schulden beglichen werden.")
 		}
 	}
-	// Trades are allowed out of turn as well: the engine validates them (a trade
-	// that involves the active player is only allowed before rolling).
+	// Trades are dispatched before the current-player gate so a non-current
+	// actor's fresh/counter/accept can reach the engine: fresh creation
+	// requires the current player among the transfer participants pre-roll
+	// (the proposer must take part per validateTransfers), counter/accept
+	// require the current player in the (new) participant set pre-roll, and
+	// reject/withdraw are always possible (subject to the debt gate above).
 	switch in.Type {
 	case "propose_trade":
 		if in.Trade == nil {

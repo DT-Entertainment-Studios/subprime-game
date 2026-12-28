@@ -26,6 +26,7 @@ func (g *Game) Roll(player int) error {
 		return err
 	}
 	g.lapseTrades(player)
+	g.rolledThisTurn = true
 
 	d1, d2 := g.rollDice()
 	g.Dice = [2]int{d1, d2}
@@ -66,6 +67,49 @@ func (g *Game) JailOption(player int, option string) error {
 		return err
 	}
 	p := g.Players[player]
+	if p.JailAttempts >= 3 {
+		// Choice point after the third failed jail roll: a held card may
+		// still be used instead of paying. Movement uses the stored third
+		// roll, with no fresh roll and no extra turn.
+		switch option {
+		case JailOptionRoll:
+			return g.fail("wrong_phase", "Wähle eine Pannenhilfe oder bezahle die Reparaturkosten.")
+		case JailOptionCard:
+			if len(p.JailCards) == 0 {
+				return g.fail("no_card", "Du hast keine Pannenhilfe.")
+			}
+			id := p.JailCards[0]
+			p.JailCards = p.JailCards[1:]
+			g.returnCardByID(id)
+			g.leaveJail(player)
+			g.logf("jail_exit", player, 0, "%s nutzt eine Pannenhilfe.", p.Name)
+			g.finishJailRollExit(player, g.Dice[0]+g.Dice[1])
+			return nil
+		case JailOptionPay:
+			g.payBank(player, g.Rules.JailFine, PaymentCause{Code: "reparaturkosten"}, "jail_fine",
+				"%s zahlt %d GE Reparaturkosten.", p.Name, g.Rules.JailFine)
+			if g.Phase == PhaseFinished || p.Bankrupt {
+				if g.debtCheckpoint() {
+					return nil
+				}
+				g.completeTurn()
+				return nil
+			}
+			g.leaveJail(player)
+			g.logf("jail_exit", player, 0, "%s kommt nach der Reparatur frei.", p.Name)
+			if p.Cash < 0 {
+				if g.debtCheckpoint() {
+					return nil
+				}
+				g.completeTurn()
+				return nil
+			}
+			g.finishJailRollExit(player, g.Dice[0]+g.Dice[1])
+			return nil
+		default:
+			return g.fail("invalid_option", "Unbekannte Werkstatt-Option.")
+		}
+	}
 	switch option {
 	case JailOptionRoll:
 		g.attemptJailRoll(player)
@@ -101,9 +145,23 @@ func (g *Game) JailOption(player int, option string) error {
 	return nil
 }
 
+// finishJailRollExit moves by an already-rolled jail total, resolves the
+// landing and completes the turn (no extra turn, no fresh roll).
+func (g *Game) finishJailRollExit(player, total int) {
+	g.extraTurn = false
+	g.turnOver = false
+	g.moveForward(player, total, true)
+	g.resolveLanding(player, g.Players[player].Position, 0)
+	if g.debtCheckpoint() {
+		return
+	}
+	g.completeTurn()
+}
+
 func (g *Game) attemptJailRoll(player int) {
 	p := g.Players[player]
 	g.lapseTrades(player)
+	g.rolledThisTurn = true
 	d1, d2 := g.rollDice()
 	g.Dice = [2]int{d1, d2}
 	total := d1 + d2
@@ -124,6 +182,11 @@ func (g *Game) attemptJailRoll(player int) {
 
 	p.JailAttempts++
 	if p.JailAttempts >= 3 {
+		if len(p.JailCards) > 0 {
+			g.logf("jail", player, 0, "Dritter Fehlversuch: %s kann eine Pannenhilfe verwenden oder die Reparaturkosten von %d GE zahlen.", p.Name, g.Rules.JailFine)
+			g.extraTurn = false
+			return
+		}
 		g.logf("jail", player, 0, "Dritter Fehlversuch: %s muss die Reparaturkosten von %d GE zahlen.", p.Name, g.Rules.JailFine)
 		g.payBank(player, g.Rules.JailFine, PaymentCause{Code: "reparaturkosten"}, "jail_fine",
 			"%s zahlt %d GE Reparaturkosten.", p.Name, g.Rules.JailFine)
@@ -162,6 +225,7 @@ func (g *Game) attemptJailRoll(player int) {
 
 func (g *Game) normalRollAfterJail(player int) {
 	g.lapseTrades(player)
+	g.rolledThisTurn = true
 	d1, d2 := g.rollDice()
 	g.Dice = [2]int{d1, d2}
 	total := d1 + d2
@@ -360,6 +424,11 @@ func (g *Game) EndTurn(player int) error {
 	if g.Debtor >= 0 || g.inDebt(player) {
 		return g.fail("in_debt", "Begleiche zuerst deine Schulden.")
 	}
+	if g.TurnPhase == TurnAwaitingJail && g.Players[player].JailAttempts >= 3 {
+		// The post-third-failure jail choice is still pending: ending the
+		// turn here would defer it to the next jail turn with stale dice.
+		return g.fail("wrong_phase", "Es steht noch eine Entscheidung aus.")
+	}
 	if g.Pending != nil || g.Auction != nil {
 		return g.fail("wrong_phase", "Es steht noch eine Entscheidung aus.")
 	}
@@ -391,6 +460,8 @@ func (g *Game) completeTurn() {
 	}
 	g.turnOver = false
 	g.extraTurn = false
+	// rolledThisTurn intentionally stays true: the re-roll window is not a
+	// fresh pre-first-roll window for trades/builds.
 	g.TurnPhase = TurnAwaitingRoll
 	g.logf("turn", g.Current, 0, "%s darf wegen eines Paschs erneut würfeln.", g.Players[g.Current].Name)
 	g.armAutopilot(g.Current)
@@ -407,6 +478,7 @@ func (g *Game) advanceTurn() {
 	g.extraTurn = false
 	g.turnOver = false
 	g.Doubles = 0
+	g.rolledThisTurn = false
 	start := g.Current
 	for i := 1; i <= len(g.Players); i++ {
 		next := (start + i) % len(g.Players)

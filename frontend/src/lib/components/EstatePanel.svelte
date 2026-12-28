@@ -4,6 +4,7 @@
 		formatMoney,
 		groupColor,
 		groupLabel,
+		isPreFirstRoll,
 		mortgageValue,
 		STREET_GROUPS,
 		unmortgageCost
@@ -39,6 +40,7 @@
 	let pendingSale = $state<number | null>(null);
 	let dialogEl = $state<HTMLElement>();
 
+	const inEstateWindow = $derived(isMyTurn && isPreFirstRoll(game));
 	const owned = $derived(game.board.filter((tile) => game.tiles[tile.index].owner === me.seat));
 	const pendingTile = $derived(pendingSale === null ? null : game.board[pendingSale]);
 
@@ -133,7 +135,7 @@
 	}
 
 	function canBuild(index: number): boolean {
-		if (!isMyTurn) return false;
+		if (!inEstateWindow) return false;
 		const tile = game.board[index];
 		const state = game.tiles[index];
 		if (!tile.build || !tile.group || state.houses >= 5) return false;
@@ -179,7 +181,9 @@
 
 <div class="estate">
 	<p class="muted hint">
-		Bauen und Ablösen sind nur im eigenen Zug vor dem Würfeln möglich. Hypotheken und Verkäufe
+		Bauen und Ablösen sind nur im eigenen Zug vor dem Würfeln möglich, auch vor dem Würfeln in
+		der Werkstatt. Nach einem Pasch öffnet der erneute Wurf dieses Fenster nicht wieder.
+		Hypotheken und Verkäufe
 		sind auch während einer Kaufentscheidung, bei Schulden oder in der Werkstatt erlaubt. Wer
 		Schulden hat, darf Felder auch liquidieren, wenn eine andere Spielerin am Zug ist. Das Spiel
 		bleibt blockiert, bis alle Schulden beglichen sind.
@@ -227,7 +231,7 @@
 								</button>
 							{/if}
 							{#if state.mortgaged}
-								<button class="plain" disabled={!isMyTurn || me.cash < unmortgageCost(tile.price)} onclick={() => onIntent({ type: 'unmortgage', tile: tile.index })}>
+								<button class="plain" disabled={!inEstateWindow || me.cash < unmortgageCost(tile.price)} onclick={() => onIntent({ type: 'unmortgage', tile: tile.index })}>
 									Ablösen ({formatMoney(unmortgageCost(tile.price))})
 								</button>
 							{:else}
