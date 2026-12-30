@@ -46,9 +46,8 @@ done
 
 IMAGE="${REGISTRY}/${APPLICATION_NAME}"
 PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
-VERSION="$(cat Version.txt)"
-
 cd "$PROJECT_DIR"
+VERSION="$(cat Version.txt)"
 mkdir --parents builds
 
 if [[ "$UPDATE_BASE" == true ]]; then
