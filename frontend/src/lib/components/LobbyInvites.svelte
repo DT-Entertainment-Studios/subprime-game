@@ -37,6 +37,7 @@
 				{@const invited = sent.some((entry) => entry.userId === user.userId)}
 				<li>
 					<span class="name">{user.name}</span>
+					{#if user.guest}<span class="badge">Gast</span>{/if}
 					<!-- Button and badge share one cell; the wider state fixes the width. -->
 					<span class="invite-slot">
 						<span
@@ -68,13 +69,14 @@
 			{#each sent as invite (invite.id)}
 				<li>
 					<span class="name">{invite.name}</span>
+					{#if invite.guest}<span class="badge">Gast</span>{/if}
 					<!-- Sender text and cancel button share one cell so no sibling moves. -->
 					<span class="invite-slot">
 						<span
 							class="muted"
 							class:slot-hidden={invite.fromId === room.you.id}
 							aria-hidden={invite.fromId === room.you.id ? 'true' : undefined}
-						>von {invite.fromName}</span
+						>von {invite.fromName} {#if invite.fromGuest}<span class="badge">Gast</span>{/if}</span
 						>
 						<button
 							class="plain"

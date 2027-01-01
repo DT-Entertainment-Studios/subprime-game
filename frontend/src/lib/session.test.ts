@@ -20,8 +20,12 @@ function stubFetch(result: Response) {
 }
 
 beforeEach(() => {
+	session.disconnect();
+	session.loginRequired = false;
 	session.room = null;
-	session.user = null;
+	session.user = {
+		id: 'anna', name: 'Anna', guest: false, canInvite: true, canCreate: true, email: '', groups: []
+	};
 	session.activeRoom = null;
 	session.error = null;
 	session.connected = false;
@@ -91,6 +95,167 @@ function viewerRoom(viewerId: string, game: GameState): RoomSnapshot {
 		game
 	};
 }
+
+describe('session bootstrap', () => {
+	const user = { id: 'guest:a', name: 'Gast', guest: true, canCreate: false, canInvite: false };
+
+	it('does not trust membership for a changed caller', async () => {
+		const fetchMock = stubFetch(response(409, { error: { code: 'identity_changed' } }));
+		fetchMock.mockResolvedValueOnce(response(200, { user }));
+		expect(await session.init()).toBe(false);
+		expect(fetchMock.mock.calls[1][1].headers['X-Expected-User']).toBe('guest%3Aa');
+		expect(session.ready).toBe(false);
+		expect(session.user).toBeNull();
+		expect(session.canLogin).toBe(false);
+	});
+
+	it('rejects a stale seat action and requires a fresh bootstrap', async () => {
+		session.ready = true;
+		const fetchMock = stubFetch(response(409, {
+			error: { code: 'identity_changed', message: 'Identität hat sich geändert.' }
+		}));
+		expect(await session.join('ABCDEF', 'Anna', 'rot')).toBe(false);
+		expect(fetchMock.mock.calls[0][1].headers['X-Expected-User']).toBe('anna');
+		expect(session.ready).toBe(false);
+		expect(session.user).toBeNull();
+		expect(session.error).toContain('Identität');
+	});
+
+	it('does not duplicate a seat rejection handled by presence', async () => {
+		session.ready = true;
+		expect(await session.takeSeat(async () => null)).toBe(false);
+		expect(session.error).toBeNull();
+		expect(session.loading).toBe(false);
+	});
+
+	it('keeps game start when a link join returns its lobby snapshot late', async () => {
+		let receive!: (event: { data: string }) => void;
+		vi.stubGlobal('WebSocket', class {
+			set onmessage(handler: typeof receive) { receive = handler; }
+			close() {}
+		});
+		const seated = viewerRoom(user.id, gameWithDebt(0, -1));
+		const playing = { ...seated, phase: 'playing' };
+		const lobby = { ...seated, game: undefined };
+		const fetchMock = stubFetch(response(200, { room: null }));
+		fetchMock.mockResolvedValueOnce(response(200, { user }));
+		await session.init();
+		session.room = { ...lobby, you: { ...lobby.you, role: 'spectator', seat: -1 } };
+		session.connect(room.code);
+		const pending = deferred<Response>();
+		fetchMock.mockReturnValueOnce(pending.promise);
+		const joined = session.join(room.code, 'Anna', 'rot');
+		for (const frame of [lobby, playing]) {
+			receive({ data: JSON.stringify({ type: 'state', room: frame }) });
+		}
+		const board = session.room;
+		pending.resolve(response(200, { room: lobby }));
+		expect(await joined).toBe(true);
+		expect(session.room).toBe(board);
+		expect(session.room?.phase).toBe('playing');
+		expect(session.activeRoom).toEqual({ code: room.code, phase: 'playing' });
+		expect(session.loading).toBe(false);
+	});
+
+	it('keeps the board and reconnecting socket on temporary refresh failures', async () => {
+		const close = vi.fn();
+		vi.stubGlobal('WebSocket', class { close = close; });
+		const fetchMock = stubFetch(response(200, { room: null }));
+		fetchMock.mockResolvedValueOnce(response(200, { user }));
+		await session.init();
+		session.room = viewerRoom(user.id, gameWithDebt(0, -1));
+		const board = session.room;
+		session.connect('ABCDEF');
+		fetchMock.mockRejectedValueOnce(new TypeError('Offline'));
+		expect(await session.init()).toBe(false);
+		expect(session.canLogin).toBe(false);
+		expect(session.room).toBe(board);
+		fetchMock.mockResolvedValueOnce(response(200, { user })).mockResolvedValueOnce(response(503));
+		expect(await session.init()).toBe(false);
+		expect(session.canLogin).toBe(false);
+		expect(session.room).toBe(board);
+		fetchMock.mockResolvedValueOnce(response(200, { user }));
+		expect(await session.init()).toBe(true);
+		expect(session.room).toBe(board);
+		expect(close).not.toHaveBeenCalled();
+		fetchMock.mockResolvedValueOnce(response(401, { error: { code: 'unauthorized' } }));
+		expect(await session.init()).toBe(false);
+		expect(close).toHaveBeenCalledTimes(1);
+		expect(session.room).toBeNull();
+	});
+
+	it('shares initialization and waits for cookie confirmation before actions', async () => {
+		const pending = deferred<Response>();
+		const fetchMock = vi.fn()
+			.mockReturnValueOnce(pending.promise)
+			.mockResolvedValueOnce(response(200, { room: null }));
+		vi.stubGlobal('fetch', fetchMock);
+		const init = session.init();
+		expect(session.init()).toBe(init);
+		expect(session.canLogin).toBe(false);
+		expect(await session.join('ABCDEF', '', '')).toBe(false);
+		expect(await session.load('ABCDEF')).toBe(false);
+		expect(fetchMock).toHaveBeenCalledTimes(1);
+		pending.resolve(response(200, { user }));
+		expect(await init).toBe(true);
+		expect(fetchMock.mock.calls.map(([path]) => path)).toEqual(['/api/me', '/api/me/room']);
+		expect(session.canLogin).toBe(true);
+		expect(await session.create('', '')).toBe(false);
+
+		fetchMock
+			.mockResolvedValueOnce(response(200, { user }))
+			.mockResolvedValueOnce(response(200, { room: activeRoom }));
+		await session.init();
+		expect(session.canLogin).toBe(false);
+	});
+
+	it('clears stale identity and blocks login and sockets when cookies are rejected', async () => {
+		const fetchMock = vi.fn()
+			.mockResolvedValueOnce(response(200, { user }))
+			.mockResolvedValueOnce(response(401));
+		vi.stubGlobal('fetch', fetchMock);
+		const socket = vi.fn();
+		vi.stubGlobal('WebSocket', socket);
+		session.room = room;
+		expect(await session.init()).toBe(false);
+		session.connect('ABCDEF');
+		expect(socket).not.toHaveBeenCalled();
+		expect(session.user).toBeNull();
+		expect(session.room).toBeNull();
+		expect(session.canLogin).toBe(false);
+		expect(session.error).toMatch(/Cookies zulassen/);
+		expect(fetchMock).toHaveBeenCalledTimes(2);
+	});
+
+	it('distinguishes login-required from connection and membership errors', async () => {
+		const fetchMock = stubFetch(response(401, { error: { code: 'unauthorized' } }));
+		await session.init();
+		expect(session.canLogin).toBe(true);
+		expect(fetchMock).toHaveBeenCalledTimes(1);
+		fetchMock.mockRejectedValueOnce(new Error('Offline'));
+		await session.init();
+		expect(session.canLogin).toBe(false);
+		expect(session.error).toBe('Offline');
+		fetchMock.mockResolvedValueOnce(response(200, { user })).mockResolvedValueOnce(response(500));
+		await session.init();
+		expect(session.canLogin).toBe(false);
+		expect(session.ready).toBe(false);
+	});
+
+	it('ignores a room response after disconnect and blocks login while joining', async () => {
+		const fetchMock = stubFetch(response(200, { room: null }));
+		fetchMock.mockResolvedValueOnce(response(200, { user }));
+		await session.init();
+		const pending = deferred<Response>();
+		fetchMock.mockReturnValueOnce(pending.promise);
+		const joining = session.join('ABCDEF', 'Anna', 'rot');
+		expect(session.canLogin).toBe(false);
+		session.disconnect();
+		pending.resolve(response(200, { room }));
+		expect(await joining).toBe(false);
+		expect(session.room).toBeNull();
+	});
+});
 
 describe('session.isDebtor', () => {
 	it('follows game.debtor, not game.current', () => {

@@ -1,10 +1,14 @@
 package game
 
-import "github.com/DT-Entertainment-Studios/subprime-game/backend/internal/board"
+import (
+	"github.com/DT-Entertainment-Studios/subprime-game/backend/internal/auth"
+	"github.com/DT-Entertainment-Studios/subprime-game/backend/internal/board"
+)
 
 // PlayerView is the public view of a player.
 type PlayerView struct {
 	ID               string        `json:"id"`
+	Guest            bool          `json:"guest"`
 	Name             string        `json:"name"`
 	Color            string        `json:"color"`
 	Seat             int           `json:"seat"`
@@ -60,6 +64,7 @@ func (g *Game) StateFor(viewer int) State {
 		}
 		players[i] = PlayerView{
 			ID:               p.ID,
+			Guest:            auth.IsGuest(p.ID),
 			Name:             p.Name,
 			Color:            p.Color,
 			Seat:             p.Seat,

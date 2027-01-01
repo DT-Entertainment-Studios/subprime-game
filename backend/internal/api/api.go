@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,25 +23,32 @@ import (
 
 // Server is the HTTP handler of the application.
 type Server struct {
-	cfg    config.Config
-	store  *auth.Store
-	rooms  *room.Manager
-	hub    *presence.Hub
-	log    *slog.Logger
-	auth   func(http.Handler) http.Handler
-	static http.Handler
+	guestMode string
+	loginURL  string
+	logoutURL string
+	store     *auth.Store
+	rooms     *room.Manager
+	hub       *presence.Hub
+	log       *slog.Logger
+	auth      func(http.Handler) http.Handler
+	static    http.Handler
 }
 
 // New creates the server.
-func New(cfg config.Config, store *auth.Store, rooms *room.Manager, hub *presence.Hub,
-	log *slog.Logger) *Server {
+func New(cfg config.Config, store *auth.Store, signer *auth.Signer,
+	rooms *room.Manager, hub *presence.Hub, log *slog.Logger) *Server {
+	if cfg.GuestMode == config.GuestDisabled {
+		signer = nil
+	}
 	s := &Server{
-		cfg:   cfg,
-		store: store,
-		rooms: rooms,
-		hub:   hub,
-		log:   log,
-		auth:  auth.Middleware(cfg.Auth, store),
+		guestMode: cfg.GuestMode,
+		loginURL:  cfg.LoginURL,
+		logoutURL: cfg.LogoutURL,
+		store:     store,
+		rooms:     rooms,
+		hub:       hub,
+		log:       log,
+		auth:      auth.Middleware(cfg.Auth, store, signer, rooms.UserRoom),
 	}
 	s.static = staticHandler(cfg.StaticDir)
 	return s
@@ -62,7 +70,50 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 		s.health(w, r)
 		return
 	}
+	w.Header().Set("Cache-Control", "no-store")
+	if r.URL.Path == "/api/config" {
+		if r.Method != http.MethodGet {
+			methodNotAllowed(w, http.MethodGet)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{
+			"loginUrl": s.loginURL, "logoutUrl": s.logoutURL,
+		})
+		return
+	}
+	socket := r.URL.Path == "/api/ws" || r.URL.Path == "/api/ws/presence"
+	safe := r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodOptions
+	if (socket || !safe) && !sameOrigin(r) {
+		writeError(w, http.StatusForbidden, "invalid_origin", "Ungültige Anfrageherkunft.")
+		return
+	}
 	s.auth(http.HandlerFunc(s.apiRoutes)).ServeHTTP(w, r)
+}
+
+// The isolated proxy must preserve the validated public Host and overwrite
+// X-Forwarded-Proto. Do not derive the trusted host from forwarded headers.
+func sameOrigin(r *http.Request) bool {
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	if proto := r.Header.Values("X-Forwarded-Proto"); len(proto) != 0 {
+		if len(proto) != 1 || (proto[0] != "http" && proto[0] != "https") {
+			return false
+		}
+		scheme = proto[0]
+	}
+	origins := r.Header.Values("Origin")
+	if len(origins) != 1 || !strings.EqualFold(origins[0], scheme+"://"+r.Host) {
+		return false
+	}
+	u, err := url.Parse(origins[0])
+	return err == nil && u.Hostname() != "" && strings.EqualFold(u.Host, r.Host) &&
+		!strings.Contains(r.Host, ",") && !strings.HasSuffix(r.Host, ":")
+}
+
+func (s *Server) fullAccess(id string) bool {
+	return !auth.IsGuest(id) || s.guestMode == config.GuestFull
 }
 
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
@@ -74,6 +125,17 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) apiRoutes(w http.ResponseWriter, r *http.Request) {
+	// This optional SPA precondition never selects or authenticates a caller.
+	// A tab may still show another user's form after proxy credentials change.
+	if values := r.Header.Values("X-Expected-User"); len(values) != 0 {
+		identity, _ := auth.FromContext(r.Context())
+		expected, err := url.PathUnescape(values[0])
+		if len(values) != 1 || err != nil || expected != identity.ID {
+			writeError(w, http.StatusConflict, "identity_changed",
+				"Identität hat sich geändert. Bitte neu laden.")
+			return
+		}
+	}
 	switch {
 	case r.URL.Path == "/api/me":
 		s.me(w, r)
@@ -104,10 +166,13 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"user": map[string]any{
-			"id":     identity.ID,
-			"name":   identity.Name,
-			"email":  identity.Email,
-			"groups": identity.Groups,
+			"id":        identity.ID,
+			"name":      identity.Name,
+			"email":     identity.Email,
+			"groups":    identity.Groups,
+			"guest":     auth.IsGuest(identity.ID),
+			"canCreate": s.fullAccess(identity.ID),
+			"canInvite": s.fullAccess(identity.ID),
 		},
 	})
 }
@@ -143,6 +208,10 @@ func (s *Server) createRoom(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	identity, _ := auth.FromContext(r.Context())
+	if !s.fullAccess(identity.ID) {
+		writeError(w, http.StatusForbidden, "forbidden", "Als Gast kannst du keinen Raum erstellen.")
+		return
+	}
 	var body roomRequest
 	if err := decodeBody(w, r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_body", "Ungültiger Anfrageinhalt.")
@@ -284,7 +353,7 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "room_not_found", "Unbekannter Raum.")
 		return
 	}
-	conn, err := ws.Upgrade(w, r)
+	conn, err := ws.Upgrade(w, r, sameOrigin)
 	if err != nil {
 		s.log.Warn("websocket upgrade failed", "error", err)
 		return
@@ -316,6 +385,10 @@ func (s *Server) presenceSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	identity, _ := auth.FromContext(r.Context())
+	if !s.fullAccess(identity.ID) {
+		writeError(w, http.StatusForbidden, "forbidden", "Als Gast kannst du keine Einladungen nutzen.")
+		return
+	}
 	code := r.URL.Query().Get("room")
 	if strings.TrimSpace(code) != "" {
 		rm, ok := s.rooms.Get(code)
@@ -325,9 +398,16 @@ func (s *Server) presenceSocket(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	name := room.NormalizeName(identity.Name, "")
-	conn, err := ws.Upgrade(w, r)
+	conn, err := ws.Upgrade(w, r, sameOrigin)
 	if err != nil {
 		s.log.Warn("presence websocket upgrade failed", "error", err)
+		return
+	}
+	// Report the identity bound to this handshake before the hub can enqueue
+	// any inbox or lobby data. Clients check it again on every reconnect.
+	hello := map[string]string{"type": "identity", "userId": identity.ID}
+	if err := conn.WriteJSON(hello); err != nil {
+		_ = conn.Close()
 		return
 	}
 	sink := presence.NewWSConn(conn)

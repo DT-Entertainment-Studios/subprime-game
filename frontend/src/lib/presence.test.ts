@@ -10,7 +10,6 @@ class FakeSocket {
 
 	readyState = FakeSocket.OPEN;
 	sent: string[] = [];
-	onopen: (() => void) | null = null;
 	onmessage: ((event: { data: unknown }) => void) | null = null;
 	onclose: (() => void) | null = null;
 	onerror: (() => void) | null = null;
@@ -32,6 +31,10 @@ class FakeSocket {
 
 	emit(payload: unknown): void {
 		this.onmessage?.({ data: JSON.stringify(payload) });
+	}
+
+	identify(userId = 'anna'): void {
+		this.emit({ type: 'identity', userId });
 	}
 }
 
@@ -73,6 +76,29 @@ afterEach(() => {
 	vi.unstubAllGlobals();
 });
 
+it('updates guest flags even when all names and IDs stay the same', () => {
+	install();
+	const store = new Presence();
+	store.connectRoom('ABCDEF', 'anna');
+	FakeSocket.instances[0].identify();
+	for (const guest of [false, true]) {
+		FakeSocket.instances[0].emit({
+			type: 'lobby',
+			online: [{ ...onlineUser('a', 'Anna'), guest }],
+			sent: [sentInvite('i', 'a', 'Anna', { guest, fromGuest: guest })]
+		});
+	}
+	expect(store.online[0].guest).toBe(true);
+	expect(store.sent[0]).toMatchObject({ guest: true, fromGuest: true });
+	store.connectStart('Ben', 'ben');
+	FakeSocket.instances[1].identify('ben');
+	for (const fromGuest of [false, true]) {
+		FakeSocket.instances[1].emit({ type: 'inbox', invites: [invitation('i', { fromGuest })] });
+	}
+	expect(store.invites[0].fromGuest).toBe(true);
+	store.disconnect();
+});
+
 describe('PresenceSocket', () => {
 	it('routes lobby, inbox, accepted and error messages to the handlers', () => {
 		install();
@@ -87,12 +113,14 @@ describe('PresenceSocket', () => {
 			onAccepted: (value) => accepted.push(value),
 			onError: (code, message) => errors.push([code, message]),
 			onStatus: (connected) => statuses.push(connected)
-		});
+		}, 'anna');
 
 		socket.connect();
 		const fake = FakeSocket.instances[0];
 		expect(fake.url).toBe('ws://example/api/ws/presence');
-		fake.onopen?.();
+		expect(socket.send({ type: 'invite', userId: 'u2' })).toBe(false);
+		expect(statuses).toEqual([]);
+		fake.identify();
 		fake.emit({
 			type: 'lobby',
 			online: [onlineUser('u1', 'Ben')],
@@ -125,27 +153,90 @@ describe('PresenceSocket', () => {
 			onAccepted: () => {},
 			onError: () => {},
 			onStatus: () => {}
-		});
+		}, 'anna');
 		expect(socket.send({ type: 'invite', userId: 'u2' })).toBe(false);
 		socket.close();
 	});
 });
 
 describe('Presence store', () => {
+	it('rejects identity drift on reconnect before name replay, inbox or acceptance', async () => {
+		vi.useFakeTimers();
+		install();
+		const presence = new Presence();
+		const id = 'anna@example.org';
+		presence.connectStart('Anna', id);
+		const first = FakeSocket.instances[0];
+		first.identify(id);
+		presence.commitName('Anna Bär');
+		first.emit({ type: 'inbox', invites: [] });
+		first.emit({ type: 'inbox', invites: [invitation('old')] });
+		expect(presence.notice?.id).toBe('old');
+		first.close();
+		expect(presence.invites).toEqual([]);
+		expect(presence.notice).toBeNull();
+		vi.advanceTimersByTime(1000);
+		const replacement = FakeSocket.instances[1];
+		expect(new URL(replacement.url).search).toBe('');
+		expect(presence.connected).toBe(false);
+		await expect(presence.accept('old', 'Anna', 'rot')).rejects.toMatchObject({
+			code: 'disconnected'
+		});
+		presence.decline('old');
+		presence.commitName('Anna B.');
+		replacement.identify('guest:a');
+		replacement.emit({ type: 'inbox', invites: [invitation('new')] });
+		first.emit({ type: 'inbox', invites: [invitation('late')] });
+		expect(presence.error).toContain('Identität');
+		expect(presence.connected).toBe(false);
+		expect(presence.invites).toEqual([]);
+		expect(presence.publishedName).toBe('');
+		expect(replacement.readyState).toBe(FakeSocket.CLOSED);
+		await expect(presence.accept('new', 'Anna', 'rot')).rejects.toMatchObject({
+			code: 'disconnected'
+		});
+		expect(replacement.sent).toEqual([]);
+		vi.advanceTimersByTime(10000);
+		expect(FakeSocket.instances).toHaveLength(2);
+
+		// A fresh bootstrap can open a clean scope under the new caller.
+		presence.connectStart('Gast', 'guest:a');
+		const fresh = FakeSocket.instances[2];
+		fresh.identify('guest:a');
+		expect(presence.connected).toBe(true);
+		expect(fresh.sent).toEqual([]);
+		expect(presence.error).toBeNull();
+		presence.disconnect();
+	});
+
+	it('fails closed on a lobby push without a preceding identity', () => {
+		install();
+		const presence = new Presence();
+		presence.connectRoom('ABCDEF', 'anna');
+		const socket = FakeSocket.instances[0];
+		presence.invite('ben');
+		presence.cancel('old');
+		socket.emit({ type: 'lobby', online: [onlineUser('ben', 'Ben')], sent: [] });
+		expect(presence.error).toContain('Identität');
+		expect(presence.online).toEqual([]);
+		expect(socket.sent).toEqual([]);
+		expect(socket.readyState).toBe(FakeSocket.CLOSED);
+	});
+
 	it('connects once per scope', () => {
 		install();
 		const presence = new Presence();
 
-		presence.connectStart('Anna');
-		presence.connectStart('Anna');
+		presence.connectStart('Anna', 'anna');
+		presence.connectStart('Anna', 'anna');
 		expect(FakeSocket.instances).toHaveLength(1);
 		const startURL = new URL(FakeSocket.instances[0].url);
 		expect(startURL.pathname).toBe('/api/ws/presence');
 		expect(startURL.search).toBe('');
 		expect(startURL.searchParams.has('name')).toBe(false);
 
-		presence.connectRoom('AAAAAA');
-		presence.connectRoom('AAAAAA');
+		presence.connectRoom('AAAAAA', 'anna');
+		presence.connectRoom('AAAAAA', 'anna');
 		expect(FakeSocket.instances).toHaveLength(2);
 		expect(FakeSocket.instances[1].url).toContain('/api/ws/presence?room=AAAAAA');
 
@@ -156,20 +247,20 @@ describe('Presence store', () => {
 		install();
 		const presence = new Presence();
 
-		presence.connectStart('Anna');
+		presence.connectStart('Anna', 'anna');
 		const start = FakeSocket.instances[0];
-		start.onopen?.();
+		start.identify();
 		start.emit({ type: 'inbox', invites: [invitation('i1')] });
 		expect(presence.invites).toHaveLength(1);
 
-		presence.connectRoom('AAAAAA');
+		presence.connectRoom('AAAAAA', 'anna');
 		expect(start.readyState).toBe(FakeSocket.CLOSED);
 		expect(FakeSocket.instances).toHaveLength(2);
 		expect(presence.invites).toEqual([]);
 		expect(presence.notice).toBeNull();
 
 		const roomA = FakeSocket.instances[1];
-		roomA.onopen?.();
+		roomA.identify();
 		roomA.emit({
 			type: 'lobby',
 			online: [onlineUser('u1', 'Ben')],
@@ -178,17 +269,17 @@ describe('Presence store', () => {
 		expect(presence.online).toHaveLength(1);
 		expect(presence.sent).toHaveLength(1);
 
-		presence.connectRoom('BBBBBB');
+		presence.connectRoom('BBBBBB', 'anna');
 		expect(roomA.readyState).toBe(FakeSocket.CLOSED);
 		expect(FakeSocket.instances).toHaveLength(3);
 		expect(presence.online).toEqual([]);
 		expect(presence.sent).toEqual([]);
 
 		const roomB = FakeSocket.instances[2];
-		roomB.onopen?.();
+		roomB.identify();
 		roomB.emit({ type: 'lobby', online: [onlineUser('u9', 'Dora')], sent: [] });
 
-		presence.connectStart('Anna');
+		presence.connectStart('Anna', 'anna');
 		expect(roomB.readyState).toBe(FakeSocket.CLOSED);
 		expect(FakeSocket.instances).toHaveLength(4);
 		expect(presence.online).toEqual([]);
@@ -205,9 +296,9 @@ describe('Presence store', () => {
 		install();
 		const presence = new Presence();
 
-		presence.connectStart('Anna');
+		presence.connectStart('Anna', 'anna');
 		const socket = FakeSocket.instances[0];
-		socket.onopen?.();
+		socket.identify();
 
 		// Typing never reaches the store, so nothing can be pending after 1 s.
 		vi.advanceTimersByTime(1000);
@@ -229,9 +320,9 @@ describe('Presence store', () => {
 		install();
 		const presence = new Presence();
 
-		presence.connectStart('Anna');
+		presence.connectStart('Anna', 'anna');
 		const socket = FakeSocket.instances[0];
-		socket.onopen?.();
+		socket.identify();
 
 		presence.commitName('');
 		presence.commitName('   ');
@@ -246,9 +337,9 @@ describe('Presence store', () => {
 		install();
 		const presence = new Presence();
 
-		presence.connectRoom('AAAAAA');
+		presence.connectRoom('AAAAAA', 'anna');
 		const socket = FakeSocket.instances[0];
-		socket.onopen?.();
+		socket.identify();
 		presence.commitName('Anna');
 		vi.advanceTimersByTime(1000);
 		expect(socket.sent).toHaveLength(0);
@@ -261,15 +352,15 @@ describe('Presence store', () => {
 		install();
 		const presence = new Presence();
 
-		presence.connectRoom('AAAAAA');
+		presence.connectRoom('AAAAAA', 'anna');
 		const socket = FakeSocket.instances[0];
-		socket.onopen?.();
+		socket.identify();
 		socket.close();
 		vi.advanceTimersByTime(1000);
 
 		expect(FakeSocket.instances).toHaveLength(2);
 		const reconnected = FakeSocket.instances[1];
-		reconnected.onopen?.();
+		reconnected.identify();
 		expect(reconnected.sent).toHaveLength(0);
 
 		presence.disconnect();
@@ -279,9 +370,9 @@ describe('Presence store', () => {
 		install();
 		const presence = new Presence();
 
-		presence.connectStart('Anna');
+		presence.connectStart('Anna', 'anna');
 		const socket = FakeSocket.instances[0];
-		socket.onopen?.();
+		socket.identify();
 		expect(socket.sent).toHaveLength(0);
 
 		presence.disconnect();
@@ -292,9 +383,9 @@ describe('Presence store', () => {
 		install();
 		const presence = new Presence();
 
-		presence.connectStart('Anna');
+		presence.connectStart('Anna', 'anna');
 		const socket = FakeSocket.instances[0];
-		socket.onopen?.();
+		socket.identify();
 		presence.commitName('Anna Bär');
 		expect(JSON.parse(socket.sent[0])).toEqual({ type: 'set_name', name: 'Anna Bär' });
 
@@ -305,7 +396,7 @@ describe('Presence store', () => {
 		expect(new URL(reconnected.url).searchParams.has('name')).toBe(false);
 		expect(reconnected.sent).toHaveLength(0);
 
-		reconnected.onopen?.();
+		reconnected.identify();
 		expect(reconnected.sent).toHaveLength(1);
 		expect(JSON.parse(reconnected.sent[0])).toEqual({ type: 'set_name', name: 'Anna Bär' });
 
@@ -317,16 +408,16 @@ describe('Presence store', () => {
 		install();
 		const presence = new Presence();
 
-		presence.connectStart('Anna');
+		presence.connectStart('Anna', 'anna');
 		const socket = FakeSocket.instances[0];
-		socket.onopen?.();
+		socket.identify();
 		presence.commitName('Anna Bär');
 		expect(socket.sent).toHaveLength(1);
 
 		socket.close();
 		vi.advanceTimersByTime(1000);
 		const reconnected = FakeSocket.instances[1];
-		reconnected.onopen?.();
+		reconnected.identify();
 
 		// After the commit the store holds only the published name; the reconnect
 		// re-sends it exactly once and nothing else.
@@ -342,9 +433,9 @@ describe('Presence store', () => {
 		install();
 		const presence = new Presence();
 
-		presence.connectStart('Anna');
+		presence.connectStart('Anna', 'anna');
 		const socket = FakeSocket.instances[0];
-		socket.onopen?.();
+		socket.identify();
 		socket.readyState = FakeSocket.CLOSED;
 
 		presence.commitName('Anna Bär');
@@ -355,7 +446,7 @@ describe('Presence store', () => {
 		socket.onclose?.();
 		vi.advanceTimersByTime(1000);
 		const reconnected = FakeSocket.instances[1];
-		reconnected.onopen?.();
+		reconnected.identify();
 		expect(reconnected.sent).toHaveLength(1);
 		expect(JSON.parse(reconnected.sent[0])).toEqual({ type: 'set_name', name: 'Anna Bär' });
 
@@ -366,7 +457,7 @@ describe('Presence store', () => {
 		install();
 		const presence = new Presence();
 
-		presence.connectStart('Anna');
+		presence.connectStart('Anna', 'anna');
 		expect(presence.publishedName).toBe('Anna');
 
 		presence.commitName('Anna Bär');
@@ -375,7 +466,7 @@ describe('Presence store', () => {
 		presence.disconnectStart();
 		expect(presence.publishedName).toBe('');
 
-		presence.connectStart('Anna');
+		presence.connectStart('Anna', 'anna');
 		expect(presence.publishedName).toBe('Anna');
 
 		presence.disconnect();
@@ -386,9 +477,9 @@ describe('Presence store', () => {
 		install();
 		const presence = new Presence();
 
-		presence.connectStart('Anna');
+		presence.connectStart('Anna', 'anna');
 		const socket = FakeSocket.instances[0];
-		socket.onopen?.();
+		socket.identify();
 
 		const first = invitation('i1');
 		const second = invitation('i2', {
@@ -425,16 +516,16 @@ describe('Presence store', () => {
 		install();
 		const presence = new Presence();
 
-		presence.connectStart('Anna');
+		presence.connectStart('Anna', 'anna');
 		const socket = FakeSocket.instances[0];
-		socket.onopen?.();
+		socket.identify();
 
-		const pending = presence.accept('i1', 'Anna', '#ff0000');
+		const pending = presence.accept('i1', 'Anna', 'rot');
 		expect(JSON.parse(socket.sent[0])).toEqual({
 			type: 'accept_invite',
 			inviteId: 'i1',
 			name: 'Anna',
-			color: '#ff0000'
+			color: 'rot'
 		});
 
 		socket.emit({ type: 'accepted', room });
@@ -447,11 +538,11 @@ describe('Presence store', () => {
 		install();
 		const presence = new Presence();
 
-		presence.connectStart('Anna');
+		presence.connectStart('Anna', 'anna');
 		const socket = FakeSocket.instances[0];
-		socket.onopen?.();
+		socket.identify();
 
-		const pending = presence.accept('i1', 'Anna', '#ff0000');
+		const pending = presence.accept('i1', 'Anna', 'rot');
 		const rejected = expect(pending).rejects.toMatchObject({
 			code: 'game_started',
 			message: 'Das Spiel läuft bereits.'
@@ -471,11 +562,11 @@ describe('Presence store', () => {
 		install();
 		const presence = new Presence();
 
-		presence.connectStart('Anna');
+		presence.connectStart('Anna', 'anna');
 		const socket = FakeSocket.instances[0];
-		socket.onopen?.();
+		socket.identify();
 
-		const pending = presence.accept('i1', 'Anna', '#ff0000');
+		const pending = presence.accept('i1', 'Anna', 'rot');
 		const rejected = expect(pending).rejects.toThrow('Keine Verbindung zum Server.');
 		// Mirror a real socket: after the close event it is no longer writable.
 		socket.readyState = FakeSocket.CLOSED;
@@ -488,8 +579,8 @@ describe('Presence store', () => {
 		vi.advanceTimersByTime(1000);
 		const reconnected = FakeSocket.instances[1];
 		expect(reconnected).toBeDefined();
-		reconnected.onopen?.();
-		const next = presence.accept('i2', 'Anna', '#ff0000');
+		reconnected.identify();
+		const next = presence.accept('i2', 'Anna', 'rot');
 		reconnected.emit({ type: 'accepted', room });
 		await expect(next).resolves.toEqual(room);
 
@@ -500,11 +591,11 @@ describe('Presence store', () => {
 		install();
 		const presence = new Presence();
 
-		presence.connectStart('Anna');
+		presence.connectStart('Anna', 'anna');
 		const socket = FakeSocket.instances[0];
-		socket.onopen?.();
+		socket.identify();
 
-		const pending = presence.accept('i1', 'Anna', '#ff0000');
+		const pending = presence.accept('i1', 'Anna', 'rot');
 		const rejected = expect(pending).rejects.toMatchObject({ code: 'disconnected' });
 		socket.onclose?.();
 		await rejected;
@@ -513,9 +604,9 @@ describe('Presence store', () => {
 
 		// Without a pending accept a disconnect leaves the banner empty.
 		presence.disconnect();
-		presence.connectStart('Anna');
+		presence.connectStart('Anna', 'anna');
 		const second = FakeSocket.instances[1];
-		second.onopen?.();
+		second.identify();
 		expect(presence.error).toBeNull();
 		second.onclose?.();
 		expect(presence.error).toBeNull();
@@ -528,11 +619,11 @@ describe('Presence store', () => {
 		install();
 		const presence = new Presence();
 
-		presence.connectStart('Anna');
+		presence.connectStart('Anna', 'anna');
 		const socket = FakeSocket.instances[0];
-		socket.onopen?.();
+		socket.identify();
 
-		const pending = presence.accept('i1', 'Anna', '#ff0000');
+		const pending = presence.accept('i1', 'Anna', 'rot');
 		const rejected = expect(pending).rejects.toThrow('Verbindung getrennt.');
 		presence.disconnect();
 		await rejected;
@@ -543,12 +634,12 @@ describe('Presence store', () => {
 		install();
 		const presence = new Presence();
 
-		presence.connectStart('Anna');
-		FakeSocket.instances[0].onopen?.();
+		presence.connectStart('Anna', 'anna');
+		FakeSocket.instances[0].identify();
 
-		const pending = presence.accept('i1', 'Anna', '#ff0000');
+		const pending = presence.accept('i1', 'Anna', 'rot');
 		const rejected = expect(pending).rejects.toThrow('Verbindung getrennt.');
-		presence.connectRoom('AAAAAA');
+		presence.connectRoom('AAAAAA', 'anna');
 		await rejected;
 
 		presence.disconnect();
@@ -558,13 +649,13 @@ describe('Presence store', () => {
 		install();
 		const presence = new Presence();
 
-		presence.connectStart('Anna');
+		presence.connectStart('Anna', 'anna');
 		const socket = FakeSocket.instances[0];
-		socket.onopen?.();
+		socket.identify();
 
-		const first = presence.accept('i1', 'Anna', '#ff0000');
+		const first = presence.accept('i1', 'Anna', 'rot');
 		const rejected = expect(first).rejects.toThrow('Abgebrochen.');
-		const second = presence.accept('i2', 'Anna', '#ff0000');
+		const second = presence.accept('i2', 'Anna', 'rot');
 		await rejected;
 		expect(socket.sent).toHaveLength(2);
 
@@ -578,9 +669,9 @@ describe('Presence store', () => {
 		install();
 		const presence = new Presence();
 
-		presence.connectRoom('AAAAAA');
+		presence.connectRoom('AAAAAA', 'anna');
 		const socket = FakeSocket.instances[0];
-		socket.onopen?.();
+		socket.identify();
 
 		const online = [onlineUser('u1', 'Ben')];
 		const sent = [sentInvite('i1', 'u2', 'Cara')];
@@ -598,9 +689,9 @@ describe('Presence store', () => {
 
 		presence.disconnect();
 
-		presence.connectStart('Anna');
+		presence.connectStart('Anna', 'anna');
 		const inboxSocket = FakeSocket.instances[1];
-		inboxSocket.onopen?.();
+		inboxSocket.identify();
 		inboxSocket.emit({ type: 'inbox', invites: [invitation('i1')] });
 		const invitesRef = presence.invites;
 		inboxSocket.emit({ type: 'inbox', invites: [invitation('i1')] });
@@ -616,9 +707,9 @@ describe('Presence store', () => {
 		install();
 		const presence = new Presence();
 
-		presence.connectRoom('AAAAAA');
+		presence.connectRoom('AAAAAA', 'anna');
 		const socket = FakeSocket.instances[0];
-		socket.onopen?.();
+		socket.identify();
 
 		socket.emit({ type: 'lobby', online: [], sent: [sentInvite('i1', 'u2', 'Cara')] });
 		const sentRef = presence.sent;
@@ -648,24 +739,24 @@ describe('Presence store', () => {
 		install();
 		const presence = new Presence();
 
-		presence.connectStart('Anna');
+		presence.connectStart('Anna', 'anna');
 		const start = FakeSocket.instances[0];
-		start.onopen?.();
+		start.identify();
 		start.emit({ type: 'inbox', invites: [invitation('i1')] });
 		start.emit({ type: 'inbox', invites: [invitation('i1'), invitation('i2')] });
 		expect(presence.notice).toEqual(invitation('i2'));
 		// Only the notice timer is pending.
 		expect(vi.getTimerCount()).toBe(1);
 
-		presence.connectRoom('AAAAAA');
+		presence.connectRoom('AAAAAA', 'anna');
 		expect(vi.getTimerCount()).toBe(0);
 		vi.advanceTimersByTime(6000);
 		expect(presence.notice).toBeNull();
 
 		// disconnect() drops the timer of the scope it tears down as well.
-		presence.connectStart('Anna');
+		presence.connectStart('Anna', 'anna');
 		const secondStart = FakeSocket.instances[2];
-		secondStart.onopen?.();
+		secondStart.identify();
 		secondStart.emit({ type: 'inbox', invites: [invitation('i3')] });
 		secondStart.emit({ type: 'inbox', invites: [invitation('i3'), invitation('i4')] });
 		expect(presence.notice).toEqual(invitation('i4'));
@@ -683,28 +774,28 @@ describe('Presence store', () => {
 		install();
 		const presence = new Presence();
 
-		presence.connectStart('Anna');
+		presence.connectStart('Anna', 'anna');
 		const staleStart = FakeSocket.instances[0];
-		staleStart.onopen?.();
+		staleStart.identify();
 
-		presence.connectRoom('AAAAAA');
+		presence.connectRoom('AAAAAA', 'anna');
 		const roomSocket = FakeSocket.instances[1];
-		roomSocket.onopen?.();
+		roomSocket.identify();
 		expect(presence.connected).toBe(true);
 
 		// Late callbacks of the intentionally closed start socket.
 		staleStart.onclose?.();
-		staleStart.onopen?.();
+		staleStart.identify();
 		expect(presence.connected).toBe(true);
 		expect(FakeSocket.instances).toHaveLength(2);
 		vi.advanceTimersByTime(10000);
 		expect(FakeSocket.instances).toHaveLength(2);
 
 		// A pending accept of the current scope survives stale close events.
-		presence.connectStart('Anna');
+		presence.connectStart('Anna', 'anna');
 		const current = FakeSocket.instances[2];
-		current.onopen?.();
-		const pending = presence.accept('i1', 'Anna', '#ff0000');
+		current.identify();
+		const pending = presence.accept('i1', 'Anna', 'rot');
 
 		staleStart.onclose?.();
 		roomSocket.onclose?.();
@@ -720,9 +811,9 @@ describe('Presence store', () => {
 		install();
 		const presence = new Presence();
 
-		presence.connectStart('Anna');
+		presence.connectStart('Anna', 'anna');
 		const start = FakeSocket.instances[0];
-		start.onopen?.();
+		start.identify();
 		start.emit({ type: 'inbox', invites: [invitation('i1')] });
 
 		// A room cleanup while the start page is active is a no-op.
@@ -736,9 +827,9 @@ describe('Presence store', () => {
 		expect(presence.invites).toEqual([]);
 		expect(presence.connected).toBe(false);
 
-		presence.connectRoom('AAAAAA');
+		presence.connectRoom('AAAAAA', 'anna');
 		const roomSocket = FakeSocket.instances[1];
-		roomSocket.onopen?.();
+		roomSocket.identify();
 		roomSocket.emit({ type: 'lobby', online: [onlineUser('u1', 'Ben')], sent: [] });
 
 		// A start-page cleanup while a room lobby is active is a no-op.
@@ -762,13 +853,13 @@ describe('Presence store', () => {
 		install();
 		const presence = new Presence();
 
-		const offline = presence.accept('i1', 'Anna', '#ff0000');
+		const offline = presence.accept('i1', 'Anna', 'rot');
 		await expect(offline).rejects.toThrow('Keine Verbindung zum Server.');
 		expect(presence.error).toBe('Keine Verbindung zum Server.');
 
-		presence.connectRoom('AAAAAA');
-		FakeSocket.instances[0].onopen?.();
-		const roomScope = presence.accept('i2', 'Anna', '#ff0000');
+		presence.connectRoom('AAAAAA', 'anna');
+		FakeSocket.instances[0].identify();
+		const roomScope = presence.accept('i2', 'Anna', 'rot');
 		await expect(roomScope).rejects.toThrow('Keine Verbindung zum Server.');
 		expect(presence.error).toBe('Keine Verbindung zum Server.');
 

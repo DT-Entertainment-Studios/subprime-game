@@ -68,6 +68,13 @@ function votekickButton(name: string): HTMLElement | null {
 	return screen.queryByRole('button', { name: `Votekick gegen ${name}` });
 }
 
+it('marks a guest independently of their name', () => {
+	const state = game();
+	state.players[0].guest = true;
+	render(PlayersList, { game: state, me: me(), kickVotes: [], onVotekick: () => {} });
+	expect(screen.getByText('Gast')).toHaveClass('badge');
+});
+
 describe('PlayersList votekick', () => {
 	it('offers a votekick for a paused opponent and reports the target', async () => {
 		const onVotekick = vi.fn();

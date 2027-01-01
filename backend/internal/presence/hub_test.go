@@ -278,6 +278,30 @@ func TestInviteAppearsInInboxAndSentList(t *testing.T) {
 	}
 }
 
+func TestGuestLabelsSurviveRenameAndAcceptance(t *testing.T) {
+	h, dir := newTestHub(t)
+	r := newRoom(t, dir, "guest:a", "Anna")
+	host, lobby := connectLobby(t, h, "guest:a", r.Code(), "Anna")
+	target, inbox := connectStart(t, h, "guest:b", "Ben")
+	wantError(t, h.HandleIntent(host, Intent{Type: "invite", UserID: "guest:offline"}), "not_online")
+	mustInvite(t, h, host, "guest:b")
+	if err := h.HandleIntent(target, Intent{Type: "set_name", Name: "Renamed"}); err != nil {
+		t.Fatal(err)
+	}
+	state := lobby.lastLobby(t)
+	inv := inbox.lastInbox(t).Invites[0]
+	if !state.Online[0].Guest || !state.Sent[0].Guest || !state.Sent[0].FromGuest ||
+		!inv.FromGuest || state.Sent[0].Name != "Renamed" {
+		t.Fatal("guest label or name missing")
+	}
+	if err := h.HandleIntent(target, acceptIntent(inv.ID, "Ben", "gruen")); err != nil {
+		t.Fatal(err)
+	}
+	if !findSeat(inbox.lastAccepted(t).Room, "guest:b").Guest {
+		t.Fatal("guest label missing after accept")
+	}
+}
+
 func TestInviteRejectsOfflineMemberAndDuplicate(t *testing.T) {
 	h, dir := newTestHub(t)
 	r := newRoom(t, dir, "host", "Anna")

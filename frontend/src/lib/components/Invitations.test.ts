@@ -21,6 +21,12 @@ const handlers = {
 };
 
 describe('Invitations', () => {
+	it('labels guest senders in the inbox and notice', () => {
+		const guest = invitation({ fromGuest: true });
+		render(Invitations, { invites: [guest], notice: guest, ...handlers });
+		expect(screen.getAllByText('Gast')).toHaveLength(2);
+	});
+
 	it('lists every invitation with room code and inviter', () => {
 		render(Invitations, {
 			invites: [

@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/DT-Entertainment-Studios/subprime-game/backend/internal/auth"
 	"github.com/DT-Entertainment-Studios/subprime-game/backend/internal/room"
 )
 
@@ -328,6 +329,7 @@ func (h *Hub) inviteLocked(c *Client, in Intent) error {
 			ID:        id,
 			Room:      c.Room,
 			FromID:    c.UserID,
+			FromGuest: auth.IsGuest(c.UserID),
 			FromName:  room.NormalizeName(fromName, c.Name),
 			CreatedAt: h.now(),
 		},
@@ -466,7 +468,9 @@ func (h *Hub) lobbyStateLocked(code string, p *pass) LobbyState {
 		if _, seated := seats[userID]; seated {
 			continue
 		}
-		state.Online = append(state.Online, OnlineUser{UserID: userID, Name: u.name})
+		state.Online = append(state.Online, OnlineUser{
+			UserID: userID, Name: u.name, Guest: auth.IsGuest(userID),
+		})
 	}
 	sort.Slice(state.Online, func(i, j int) bool {
 		a, b := strings.ToLower(state.Online[i].Name), strings.ToLower(state.Online[j].Name)
@@ -482,6 +486,8 @@ func (h *Hub) lobbyStateLocked(code string, p *pass) LobbyState {
 		state.Sent = append(state.Sent, SentInvite{
 			ID:        inv.ID,
 			UserID:    inv.toID,
+			Guest:     auth.IsGuest(inv.toID),
+			FromGuest: inv.FromGuest,
 			Name:      h.inviteeNameLocked(inv),
 			FromID:    inv.FromID,
 			FromName:  inv.Invitation.FromName,

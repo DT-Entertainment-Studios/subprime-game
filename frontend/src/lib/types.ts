@@ -64,6 +64,7 @@ export interface AutopilotView {
 
 export interface Player {
 	id: string;
+	guest?: boolean;
 	name: string;
 	color: string;
 	seat: number;
@@ -194,6 +195,7 @@ export interface GameState {
 
 export interface Seat {
 	userId: string;
+	guest?: boolean;
 	name: string;
 	color: string;
 	host: boolean;
@@ -238,6 +240,9 @@ export interface RoomSnapshot {
 
 export interface User {
 	id: string;
+	guest: boolean;
+	canCreate: boolean;
+	canInvite: boolean;
 	name: string;
 	email: string;
 	groups: string[];
@@ -270,10 +275,12 @@ export interface Intent {
 
 export interface OnlineUser {
 	userId: string;
+	guest?: boolean;
 	name: string;
 }
 
 export interface Invitation {
+	fromGuest?: boolean;
 	id: string;
 	room: string;
 	fromId: string;
@@ -282,6 +289,8 @@ export interface Invitation {
 }
 
 export interface SentInvite {
+	guest?: boolean;
+	fromGuest?: boolean;
 	id: string;
 	userId: string;
 	name: string;

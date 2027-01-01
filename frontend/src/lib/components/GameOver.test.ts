@@ -97,6 +97,13 @@ function renderBenReason(events: GameEvent[]): Element | null {
 }
 
 describe('GameOver', () => {
+	it('marks the guest winner and standing', () => {
+		const state = game();
+		state.players[0].guest = true;
+		render(GameOver, { game: state });
+		expect(screen.getAllByText('Gast').length).toBeGreaterThanOrEqual(2);
+	});
+
 	it('shows the elimination reason for bankrupt players', () => {
 		render(
 			GameOver,

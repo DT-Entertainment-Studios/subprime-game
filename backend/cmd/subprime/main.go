@@ -45,7 +45,11 @@ func run() error {
 	store := auth.NewStore()
 	rooms := room.NewManager(catalog)
 	hub := presence.NewHub(rooms)
-	server := api.New(cfg, store, rooms, hub, logger)
+	var signer *auth.Signer
+	if cfg.GuestMode != config.GuestDisabled {
+		signer = auth.NewSigner(cfg.CookieSigningKey, logger)
+	}
+	server := api.New(cfg, store, signer, rooms, hub, logger)
 
 	done := make(chan struct{})
 	go rooms.Run(done)

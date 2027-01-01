@@ -19,17 +19,41 @@ outlast the others.
 
 ## 2. Users & Authentication
 
-- Multi-user; every participant has an identity taken from the OAuth2 proxy in front of
-  the app. There is no local login, registration, or password.
-- The proxy is the only ingress (network isolation); the backend trusts the identity
-  headers it receives.
+- Players use a verified proxy account or a stateless guest identity. There is no
+  local login, registration, or password. The isolated proxy is the only ingress.
+  It strips client identity headers before injecting verified account data.
 - Identity headers (default names, configurable via environment variables):
-  - `X-Forwarded-User` — stable external user id (required; missing or blank ⇒ HTTP 401)
+  - `X-Forwarded-User` — stable external user id (required for account access)
   - `X-Forwarded-Preferred-Username` — display name shown on the board
   - `X-Forwarded-Email` — optional, shown in the user tooltip
   - `X-Forwarded-Groups` — comma- or whitespace-separated group list
-- Users are provisioned lazily on the first authenticated request (JIT) and held in
-  memory only. There is no database: a user exists as long as the process lives.
+- Accounts are provisioned lazily and held in memory. Guest credentials are never
+  stored server-side. The `subprime_guest` cookie contains a versioned random nonce
+  and an HMAC-SHA256 signature. A different HMAC purpose derives the public `guest:`
+  ID. Account IDs beginning with `guest:` or `account:` are prefixed with `account:`
+  to avoid collisions. Only the public ID is sent in game data.
+- The cookie is host-only, Secure, HttpOnly, SameSite=Lax and Path=/, renewed on
+  guest HTTP use with Max-Age=34560000 (400 days). No server expiry. Browser
+  limits, deletion or a key change can end access sooner.
+- `GUEST_MODE=joining` is the default. Guests join by code/link
+  and play. They cannot create, send, receive or accept invitations, or appear as
+  invitees. `full` adds creation and invitations. `disabled` ignores guest cookies
+  and requires an account. Accounts always retain full access subject to room rules.
+- With guests enabled, a valid guest holding a blocking seat (4.1) stays that guest
+  even with verified account headers. Otherwise prefer the account, then the valid
+  guest. Resolve once per request or WebSocket handshake. Never merge profiles,
+  permissions or seats. Disconnecting from a live game does not free the seat.
+- Both top bars show "Gast" or "{name}" beside the auth
+  icon before the theme toggle. Only unseated guests and users who need to sign
+  in see "Login". Without an identity, omit the badge. Recheck membership on
+  focus, after seat release and before login. Unknown membership blocks login.
+  Accounts can use "Logout" even while seated. This disconnects without leaving,
+  abandoning or forfeiting. Neither action deletes the guest cookie.
+- On activation fetch the public URLs and navigate directly to OAuth2 Proxy.
+  Preserve proxy query parameters except `rd`. Set exactly one `rd` to the URL-encoded
+  absolute game origin plus `/` or `/room/<code>`. Only six ASCII letters in the
+  raw room parameter qualify, then uppercase them. Never copy page query or hash.
+  If configuration fails, show a retryable error instead of navigating.
 - User preferences (theme, board zoom, sound, animations, last used token color, reduced
   motion) are stored in the browser's local storage and never sent to the server.
 - Display name and token color are chosen by the user.
@@ -253,10 +277,12 @@ positive `amount`. The loader refuses to start on an invalid catalog.
 
 ### 4.1 Lobby
 
-- A signed-in user creates a room; the server assigns a 6-letter join code. The create
+- An account or full guest creates a room. The server assigns a 6-letter join code. The create
   screen shows the code and a shareable link (`/room/<code>`).
-- Other users join with the code or the link, pick a display name and a token color, and
-  appear in the seat list immediately. A room holds 2–8 players.
+- Other users join with the code or preview the link and explicitly take a seat.
+  They choose a display name and token color. A room holds 2–8 players. A separate
+  "Gast" badge identifies guests to themselves and others in the lobby, game,
+  standings, online list, invitations and notices regardless of editable names.
 - The lobby shows the seats with names and colors, the host's controls, and the rule set
   in effect (fixed for v1.0 — see 4.12).
 - The host starts the game; the server assigns a **random seat order**, deals the
@@ -264,7 +290,7 @@ positive `amount`. The loader refuses to start on an invalid catalog.
 - **"Verlassen" in an open lobby** frees the seat through
   `POST /api/rooms/{code}/leave` (204 No Content, no body); the client then closes its
   room connection and the room-presence subscription and returns to the start page.
-  The start-page presence reconnects there. If the host leaves, the host role
+  Eligible users reconnect to start-page presence there. If the host leaves, the host role
   passes to the next member in seat order. A link-only visitor (spectator) also returns
   to the start page; the request is a no-op for them. A leave that fails for any reason
   other than an already-gone room keeps the seat and the user on the room page instead
@@ -291,7 +317,7 @@ positive `amount`. The loader refuses to start on an invalid catalog.
   `room_not_found` from then on — for `GET /api/rooms/{code}`, the join endpoint, the
   room WebSocket and the presence WebSocket — and its pending invitations die with it.
 - `seats` is always a JSON array (`[]` in an empty lobby), never `null`.
-- The lobby shows a live list of the signed-in users currently waiting on the start
+- For accounts and full guests the lobby shows a live list of invite-enabled users on the start
   page ("In der Lobby online"): start-page connections only, deduplicated per user,
   without any user who is currently in a room, each with the display name last
   confirmed on the start page (the identity name until then). "In a room" means a
@@ -301,7 +327,7 @@ positive `amount`. The loader refuses to start on an invalid catalog.
   `already_in_room` naming that room's code. Rejoining the same room is always allowed,
   and so is joining a finished game while no room connection to it is open (the "in a
   room" definition in 3.3).
-- Every room member may invite an online user into the room. An invited user is marked
+- Every invite-enabled room member may invite an online user into the room. An invited user is marked
   "eingeladen" and appears in the sent-invitations list with an `Abbrechen` action for
   the member who sent it; a rejected action (target offline, duplicate invitation, room
   no longer open) shows a dismissible error in the lobby.
@@ -723,7 +749,7 @@ a later AI decider can consume, but v1.0 makes no AI calls.
 | Backend | Go, single binary, HTTP + WebSocket | decided |
 | Realtime | WebSocket (server pushes state, clients send intents) | decided |
 | State | In memory only, no database | decided |
-| Auth | OAuth2 proxy headers, no local login | decided |
+| Auth | OAuth2 Proxy headers or signed guest cookie, no local login | decided |
 | Deployment | Docker (compose), behind Timo's reverse proxy | decided |
 
 ### Backend language reasoning
@@ -765,7 +791,22 @@ does dice rolls and money arithmetic, and broadcasts state changes.
 - REST for non-realtime operations: `POST /api/rooms` (create),
   `POST /api/rooms/{code}/join`, `POST /api/rooms/{code}/leave`,
   `POST /api/rooms/{code}/abandon`, `GET /api/rooms/{code}`, `GET /api/me`,
-  `GET /api/me/room`, `GET /api/health`.
+  `GET /api/me/room`, `GET /api/health`, `GET /api/config`.
+- `GET /api/config` is public even with guests disabled. Return only `loginUrl`
+  and `logoutUrl` strings (empty for defaults), `Cache-Control: no-store`, no
+  cookies or credentials. Other methods return 405 with `Allow: GET`.
+- Static content and health are public.
+- `GET /api/me` alone may issue a new guest
+  cookie for missing or invalid credentials when enabled. The `user` object includes
+  `guest`, `canCreate` and `canInvite`. Personalized responses use `Cache-Control:
+  no-store`.
+- Writes and both WebSocket endpoints require exactly one `Origin` matching the
+  public scheme, host and port or return 403. The proxy preserves validated `Host`
+  and overwrites `X-Forwarded-Proto` with one `https` or `http` value. Without that
+  header the server uses the direct connection scheme. Never trust a forwarded host.
+- `POST /api/rooms` requires `canCreate`. Both presence scopes require `canInvite`
+  before upgrade (403 otherwise). Lobby seats, players, online users and sent
+  targets carry `guest`. Incoming and sent invitations carry `fromGuest`.
 - `POST /api/rooms/{code}/leave` frees the caller's seat in an open lobby: no request
   body, 204 No Content. An unknown or closed room answers 404 `room_not_found`, a
   running game 403 `game_started`, a finished one 400 `game_over`; a user without a
@@ -805,7 +846,11 @@ does dice rolls and money arithmetic, and broadcasts state changes.
   own snapshot — other players and spectators receive only `active`. Stops add a `reason`
   field to the `autopilot_off` event.
 - Presence WebSocket at `/api/ws/presence[?room=<code>]`, the only place
-  where presence and invitations travel. The display name is never part of the URL: the
+  where presence and invitations travel. Each connection begins with
+  `{"type":"identity","userId":"…"}`. The client must match this public ID to
+  `/api/me` before processing pushes or sending any intents, including name replay
+  after a reconnect. Disconnect clears stale invitations. On mismatch, close the
+  socket and require fresh bootstrap. The display name is never part of the URL: the
   server starts with the identity name and only the `set_name` intent changes it.
   Without `room` it is the start-page connection
   (presence, invitation inbox, accept/decline/`set_name`); with `room` it is a
@@ -826,7 +871,7 @@ does dice rolls and money arithmetic, and broadcasts state changes.
 - **Response shape**: successful responses are plain domain objects (no envelope), e.g.
   `{"room":{"code":"ABCDEF", …}}`. **Errors** always use one shape:
   `{"error":{"message":"…","code":"…"}}` with an optional machine-readable `code`.
-- **Status codes**: 401 missing or blank identity header · 403 not permitted
+- **Status codes**: 401 no usable identity · 403 not permitted
   (e.g. `game_started`, `already_in_room`) · 404 unknown room (also for rooms the caller
   may not see and for a closed lobby, so existence does not leak) · 405 known path,
   wrong method (with the `Allow` header) · 400 invalid request or state (e.g.
@@ -882,11 +927,22 @@ together in one startup error instead of one per attempt.
 |----------|----------|---------|---------|
 | `PORT` | no | `8080` | Backend listen port |
 | `STATIC_DIR` | no | `""` | Directory with the built SPA; empty ⇒ API only |
-| `AUTH_HEADER_USER` | no | `X-Forwarded-User` | Header carrying the user id (the auth gate) |
+| `GUEST_MODE` | no | `joining` | `joining`, `full` or `disabled` (see §2) |
+| `LOGIN_URL` | no | `https://auth.###TOPLEVEL_DOMAIN###/auth-proxy/start` | Public sign-in URL |
+| `LOGOUT_URL` | no | `https://auth.###TOPLEVEL_DOMAIN###/auth-proxy/sign_out` | Public sign-out URL |
+| `COOKIE_SIGNING_KEY` | no | temporary | Stable backend secret. If unset with guests enabled, generate a random process key once and warn. Rotation or loss invalidates all guest cookies. |
+| `AUTH_HEADER_USER` | no | `X-Forwarded-User` | Header carrying the account id |
 | `AUTH_HEADER_NAME` | no | `X-Forwarded-Preferred-Username` | Header carrying the display name |
 | `AUTH_HEADER_EMAIL` | no | `X-Forwarded-Email` | Header carrying the e-mail address |
 | `AUTH_HEADER_GROUPS` | no | `X-Forwarded-Groups` | Header carrying the group list |
 | `LOG_LEVEL` | no | `info` | `debug`, `info`, `warn`, `error` |
+
+Both URL overrides are independent, absolute HTTP(S) URLs without userinfo,
+secrets or fragments. The browser substitutes the last two DNS labels of the
+game hostname (no port or trailing dot) for `###TOPLEVEL_DOMAIN###` in the host.
+This is not public suffix detection. Use concrete URLs for multi-label suffixes.
+On localhost, IPs, single labels or invalid DNS names, default to the same origin
+with the same paths. Reject explicit templates that cannot be resolved.
 
 `STATIC_DIR`, when set, must exist at startup — a typo would otherwise surface only as
 the SPA fallback answering every request, so it fails fast.
@@ -983,7 +1039,7 @@ Why each open point was resolved the way it was.
   `go:embed` as the wiki recipe describes. The working sibling wins over the wiki here.
 - **Module path**: `github.com/DT-Entertainment-Studios/subprime-game/backend`, matching
   the current Readme.
-- **Frontend dev port**: 8000 - 8003 with identity mock.
+- **Frontend dev ports**: 8000 (Arteon), 8001 (Beetle), 8002 (Camaro), 8003 (guest).
 - **Configuration**: environment variables only, no CLI flags — one source of truth, as in
   coach-leo. The variable table is in section 6.
 - **Currency in the card texts**: the German cards print `M` (Monopoly Money); Subprime
@@ -1153,11 +1209,8 @@ Why each open point was resolved the way it was.
 - **Room codes**: 6 uppercase letters, unambiguous alphabet (no O/0, I/1).
 - **Language**: UI and all game content in German; repository, spec, code, and comments
   in English.
-- **Ports**: backend 8080, frontend 8081, reverse proxy with location mock starting from 8000.
-- **Deployment**: Docker compose behind Timo's reverse proxy, oauth2-proxy as the only
-  ingress; production compose stays outside the repository, only `docker-compose-dev.yaml`
-  is committed. The dev stack mocks the proxy with a Caddy service that injects the
-  identity headers, as in coach-leo.
+- **Ports**: backend 8080, frontend 8081, dev reverse proxy 8000–8003.
+- **Deployment**: Docker compose behind a trusted HTTPS ingress with OAuth2 Proxy.
 - **Container images**: the runtime image is `madebytimo/base`, with `madebytimo/nodejs`
   for the frontend build and `madebytimo/go` for the backend build. A Go healthcheck
   binary is compiled in, since the runtime image has no shell.

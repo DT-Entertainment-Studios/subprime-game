@@ -26,10 +26,16 @@ interface ErrorMessage {
 	error: { code: string; message: string };
 }
 
-type PresenceMessage = LobbyState | InboxState | AcceptedMessage | ErrorMessage;
+interface IdentityMessage {
+	type: 'identity';
+	userId: string;
+}
+
+type PresenceMessage = IdentityMessage | LobbyState | InboxState | AcceptedMessage | ErrorMessage;
 
 export class PresenceSocket {
 	private socket: WebSocket | null = null;
+	private verified = false;
 	private closed = false;
 	private attempt = 0;
 	private timer: ReturnType<typeof setTimeout> | null = null;
@@ -37,11 +43,12 @@ export class PresenceSocket {
 	/**
 	 * @param url fixed URL, or a resolver evaluated on every (re)connect. The
 	 * presence URL carries no changeable state: the store re-sends the confirmed
-	 * display name once the connection reports open.
+	 * display name only once the server confirms the expected public identity.
 	 */
 	constructor(
 		private url: string | (() => string),
-		private handlers: PresenceHandlers
+		private handlers: PresenceHandlers,
+		private expectedId: string
 	) {}
 
 	connect(): void {
@@ -59,11 +66,7 @@ export class PresenceSocket {
 			return;
 		}
 		this.socket = socket;
-		socket.onopen = () => {
-			if (this.closed || this.socket !== socket) return;
-			this.attempt = 0;
-			this.handlers.onStatus(true);
-		};
+		this.verified = false;
 		socket.onmessage = (event) => {
 			if (this.closed || this.socket !== socket) return;
 			this.handleMessage(event.data);
@@ -73,6 +76,8 @@ export class PresenceSocket {
 			// never report status or schedule a reconnect; the same holds for any
 			// callback of a socket that a newer one already replaced.
 			if (this.closed || this.socket !== socket) return;
+			this.socket = null;
+			this.verified = false;
 			this.handlers.onStatus(false);
 			this.scheduleReconnect();
 		};
@@ -94,7 +99,20 @@ export class PresenceSocket {
 		} catch {
 			return;
 		}
-		switch (message.type) {
+		if (!this.verified || message?.type === 'identity') {
+			if (message?.type !== 'identity' || !this.expectedId || message.userId !== this.expectedId) {
+				this.close();
+				this.handlers.onError('identity_changed', 'Identität hat sich geändert. Bitte neu laden.');
+				return;
+			}
+			if (!this.verified) {
+				this.verified = true;
+				this.attempt = 0;
+				this.handlers.onStatus(true);
+			}
+			return;
+		}
+		switch (message?.type) {
 			case 'lobby':
 				this.handlers.onLobby(message.online ?? [], message.sent ?? []);
 				break;
@@ -119,13 +137,14 @@ export class PresenceSocket {
 	}
 
 	send(intent: PresenceIntent): boolean {
-		if (!this.socket || this.socket.readyState !== WebSocket.OPEN) return false;
+		if (!this.verified || !this.socket || this.socket.readyState !== WebSocket.OPEN) return false;
 		this.socket.send(JSON.stringify(intent));
 		return true;
 	}
 
 	close(): void {
 		this.closed = true;
+		this.verified = false;
 		if (this.timer) clearTimeout(this.timer);
 		this.socket?.close();
 		this.socket = null;

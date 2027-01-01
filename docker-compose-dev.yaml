@@ -9,6 +9,10 @@ services:
             - air_wd=/workspaces/subprime-game/backend
             - GOCACHE=/media/cache/go/cache
             - GOPATH=/media/cache/go/path
+            - COOKIE_SIGNING_KEY=
+            - GUEST_MODE=${GUEST_MODE:-full}
+            - LOGIN_URL=
+            - LOGOUT_URL=
         volumes:
             - "./backend:/workspaces/subprime-game/backend"
             - subprime-backend-cache:/media/cache

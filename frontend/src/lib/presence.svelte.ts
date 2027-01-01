@@ -33,6 +33,7 @@ export class Presence {
 
 	private socket: PresenceSocket | null = null;
 	private scope: string | null = null;
+	private expectedId = '';
 	/** Trimmed login name the server starts the scope with; the re-send baseline. */
 	private initialName = '';
 	private noticeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -66,6 +67,11 @@ export class Presence {
 			pending?.resolve(room);
 		},
 		onError: (code, message) => {
+			if (code === 'identity_changed') {
+				this.teardown();
+				this.error = message;
+				return;
+			}
 			this.error = `${code}: ${message}`;
 			const pending = this.pendingAccept;
 			if (!pending) return;
@@ -79,6 +85,12 @@ export class Presence {
 				this.resendName();
 				return;
 			}
+			// A replacement socket may belong to another account. Never leave
+			// stale invitations actionable while waiting for its identity.
+			this.dismissNotice();
+			this.online = [];
+			this.sent = [];
+			this.invites = [];
 			// A dropped connection that kills a pending accept must be visible:
 			// the page discards the rejection and relies on `error`. A plain
 			// disconnect without a pending accept stays silent (the reconnect
@@ -89,16 +101,16 @@ export class Presence {
 	};
 
 	/** Connects the start-page scope; no-op while already on it. */
-	connectStart(name: string): void {
-		if (this.scope === START_SCOPE) return;
-		this.openScope(START_SCOPE, name);
+	connectStart(name: string, id: string): void {
+		if (this.scope === START_SCOPE && this.expectedId === id) return;
+		this.openScope(START_SCOPE, name, id);
 	}
 
 	/** Connects the lobby scope of one room; no-op while already on it. */
-	connectRoom(code: string): void {
+	connectRoom(code: string, id: string): void {
 		const key = `${ROOM_PREFIX}${code}`;
-		if (this.scope === key) return;
-		this.openScope(key, '');
+		if (this.scope === key && this.expectedId === id) return;
+		this.openScope(key, '', id);
 	}
 
 	/** Closes the socket and clears every scope-owned value. */
@@ -175,16 +187,17 @@ export class Presence {
 		this.error = null;
 	}
 
-	private openScope(key: string, name: string): void {
+	private openScope(key: string, name: string, id: string): void {
 		this.teardown();
 		this.scope = key;
+		this.expectedId = id;
 		if (key === START_SCOPE) {
 			this.initialName = name.trim();
 			this.publishedName = this.initialName;
-			this.socket = new PresenceSocket(() => presenceURL(), this.handlers);
+			this.socket = new PresenceSocket(() => presenceURL(), this.handlers, id);
 		} else {
 			const code = key.slice(ROOM_PREFIX.length);
-			this.socket = new PresenceSocket(() => presenceURL({ room: code }), this.handlers);
+			this.socket = new PresenceSocket(() => presenceURL({ room: code }), this.handlers, id);
 		}
 		this.socket.connect();
 	}
@@ -195,6 +208,7 @@ export class Presence {
 		this.closeSocket();
 		this.resetState();
 		this.scope = null;
+		this.expectedId = '';
 		this.initialName = '';
 		this.publishedName = '';
 	}
@@ -263,7 +277,8 @@ function sameOnline(current: OnlineUser[], next: OnlineUser[]): boolean {
 	return sameEach(
 		current,
 		next,
-		(user, other) => user.userId === other.userId && user.name === other.name
+		(user, other) =>
+			user.userId === other.userId && user.name === other.name && user.guest === other.guest
 	);
 }
 
@@ -274,6 +289,8 @@ function sameSent(current: SentInvite[], next: SentInvite[]): boolean {
 		(invite, other) =>
 			invite.id === other.id &&
 			invite.userId === other.userId &&
+			invite.guest === other.guest &&
+			invite.fromGuest === other.fromGuest &&
 			invite.name === other.name &&
 			invite.fromId === other.fromId &&
 			invite.fromName === other.fromName
@@ -287,6 +304,7 @@ function sameInvites(current: Invitation[], next: Invitation[]): boolean {
 		(invite, other) =>
 			invite.id === other.id &&
 			invite.room === other.room &&
+			invite.fromGuest === other.fromGuest &&
 			invite.fromId === other.fromId &&
 			invite.fromName === other.fromName
 	);

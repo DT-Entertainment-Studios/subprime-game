@@ -25,11 +25,13 @@ import (
 
 func newTestServer(t *testing.T, staticDir string) *Server {
 	t.Helper()
-	cat, err := board.New()
-	if err != nil {
-		t.Fatalf("board.New() error = %v", err)
-	}
+	return testServerMode(t, staticDir, config.GuestDisabled)
+}
+
+func testServerMode(t *testing.T, staticDir, mode string) *Server {
+	t.Helper()
 	cfg := config.Config{
+		GuestMode: mode,
 		Port:      8080,
 		StaticDir: staticDir,
 		Auth: config.AuthHeaders{
@@ -40,12 +42,23 @@ func newTestServer(t *testing.T, staticDir string) *Server {
 		},
 		LogLevel: "error",
 	}
-	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
-	rooms := room.NewManager(cat)
-	return New(cfg, auth.NewStore(), rooms, presence.NewHub(rooms), logger)
+	return testServerConfig(t, cfg)
 }
 
-func do(t *testing.T, s *Server, method, path, user, body string) *httptest.ResponseRecorder {
+func testServerConfig(t *testing.T, cfg config.Config) *Server {
+	t.Helper()
+	cat, err := board.New()
+	if err != nil {
+		t.Fatalf("board.New() error = %v", err)
+	}
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
+	rooms := room.NewManager(cat)
+	signer := auth.NewSigner("test", logger)
+	return New(cfg, auth.NewStore(), signer, rooms, presence.NewHub(rooms), logger)
+}
+
+func do(t *testing.T, s *Server, method, path, user, body string,
+	cookies ...*http.Cookie) *httptest.ResponseRecorder {
 	t.Helper()
 	var reader *strings.Reader
 	if body == "" {
@@ -54,6 +67,10 @@ func do(t *testing.T, s *Server, method, path, user, body string) *httptest.Resp
 		reader = strings.NewReader(body)
 	}
 	req := httptest.NewRequest(method, path, reader)
+	req.Header.Set("Origin", "http://"+req.Host)
+	for _, cookie := range cookies {
+		req.AddCookie(cookie)
+	}
 	if user != "" {
 		req.Header.Set("X-Forwarded-User", user)
 		req.Header.Set("X-Forwarded-Preferred-Username", user+" name")
@@ -117,6 +134,310 @@ func TestAuthRequired(t *testing.T) {
 				t.Errorf("status = %d, want %d", rec.Code, tc.want)
 			}
 		})
+	}
+}
+
+func TestOriginBoundary(t *testing.T) {
+	s := newTestServer(t, "")
+	for _, path := range []string{"/api/rooms", "/api/ws", "/api/ws/presence"} {
+		method := http.MethodGet
+		if path == "/api/rooms" {
+			method = http.MethodPost
+		}
+		for _, origins := range [][]string{nil, {"null"}, {"http://other"}, {"https://example.com"},
+			{"http://example.com:8080"}, {"http://example.com/"},
+			{"http://example.com", "http://example.com"},
+			{"http://example.com,http://other"}, {"http://a@example.com"}} {
+			req := httptest.NewRequest(method, path, nil)
+			req.Header["Origin"] = origins
+			req.Header.Set("X-Forwarded-User", "host")
+			rec := httptest.NewRecorder()
+			s.ServeHTTP(rec, req)
+			if rec.Code != http.StatusForbidden || responseErrorCode(t, rec) != "invalid_origin" {
+				t.Fatalf("%s origin %q: %d", path, origins, rec.Code)
+			}
+		}
+	}
+	for _, proto := range [][]string{{"https", "http"}, {"https,http"}, {"ftp"}, {"https"}} {
+		req := httptest.NewRequest("POST", "/api/rooms", nil)
+		req.Header.Set("Origin", "https://example.com")
+		req.Header["X-Forwarded-Proto"] = proto
+		req.Header.Set("X-Forwarded-User", "host")
+		rec := httptest.NewRecorder()
+		s.ServeHTTP(rec, req)
+		want := http.StatusForbidden
+		if len(proto) == 1 && proto[0] == "https" {
+			want = http.StatusCreated
+		}
+		if rec.Code != want {
+			t.Errorf("proto %q: %d, want %d", proto, rec.Code, want)
+		}
+	}
+}
+
+func bootstrapGuest(t *testing.T, s *Server) (*http.Cookie, string) {
+	t.Helper()
+	rec := do(t, s, "GET", "/api/me", "", "")
+	var body struct {
+		User struct {
+			ID                          string
+			Guest, CanInvite, CanCreate bool
+		}
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	u := body.User
+	full := s.guestMode == config.GuestFull
+	if !u.Guest || !auth.IsGuest(u.ID) || u.CanInvite != full || u.CanCreate != full ||
+		rec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatal("wrong guest capabilities or cache policy")
+	}
+	if _, ok := s.store.Get(u.ID); ok {
+		t.Fatal("guest in account store")
+	}
+	cookies := rec.Result().Cookies()
+	if len(cookies) != 1 {
+		t.Fatal("expected one guest cookie")
+	}
+	c := cookies[0]
+	if c.Name != "subprime_guest" || !c.Secure || !c.HttpOnly || c.SameSite != http.SameSiteLaxMode ||
+		c.MaxAge != 34560000 || c.Path != "/" || c.Domain != "" {
+		t.Fatal("wrong cookie attributes")
+	}
+	for _, part := range strings.Split(c.Value, ".")[1:] {
+		if strings.Contains(rec.Body.String(), part) {
+			t.Fatal("credential in JSON")
+		}
+	}
+	return c, u.ID
+}
+
+func TestPublicConfig(t *testing.T) {
+	cfg := config.Config{
+		GuestMode:        config.GuestDisabled,
+		CookieSigningKey: "private",
+		LoginURL:         "https://auth.###TOPLEVEL_DOMAIN###/start",
+		LogoutURL:        "https://auth.example.org/sign_out",
+	}
+	s := testServerConfig(t, cfg)
+	if do(t, s, "GET", "/api/me", "", "").Code != http.StatusUnauthorized {
+		t.Fatal("expected disabled guest mode")
+	}
+	check := func(server *Server, login, logout string, cookies ...*http.Cookie) {
+		t.Helper()
+		rec := do(t, server, "GET", "/api/config", "", "", cookies...)
+		var body map[string]string
+		if rec.Code != http.StatusOK || rec.Header().Get("Cache-Control") != "no-store" ||
+			rec.Header().Values("Set-Cookie") != nil || json.Unmarshal(rec.Body.Bytes(), &body) != nil ||
+			len(body) != 2 || body["loginUrl"] != login || body["logoutUrl"] != logout {
+			t.Fatal("expected just the two public URLs without caching or cookies")
+		}
+	}
+	check(s, cfg.LoginURL, cfg.LogoutURL)
+	guests := testServerMode(t, "", config.GuestFull)
+	c, _ := bootstrapGuest(t, guests)
+	check(guests, "", "")
+	check(guests, "", "", c)
+	for _, method := range []string{"POST", "HEAD"} {
+		rec := do(t, s, method, "/api/config", "", "")
+		if rec.Code != http.StatusMethodNotAllowed || rec.Header().Get("Allow") != "GET" ||
+			rec.Header().Get("Cache-Control") != "no-store" {
+			t.Fatal("expected uncached 405 allowing only GET")
+		}
+	}
+}
+
+func TestGuestBootstrap(t *testing.T) {
+	s := testServerMode(t, "", config.GuestJoining)
+	c, id := bootstrapGuest(t, s)
+	for _, path := range []string{"/api/me/room", "/api/ws", "/api/ws/presence", "/api/rooms/ABCDEF"} {
+		for _, value := range []string{"", id, c.Value + "x"} {
+			rec := do(t, s, "GET", path, "", "", &http.Cookie{Name: c.Name, Value: value})
+			if rec.Code != 401 || len(rec.Result().Cookies()) != 0 {
+				t.Fatalf("%s accepted or issued a credential", path)
+			}
+		}
+	}
+	rec := do(t, s, "GET", "/api/me/room", "", "", c)
+	renewed := rec.Result().Cookies()
+	if rec.Code != 200 || len(renewed) != 1 ||
+		renewed[0].Value != c.Value || renewed[0].MaxAge != c.MaxAge {
+		t.Fatal("guest not renewed")
+	}
+	if do(t, newTestServer(t, ""), "GET", "/api/me", "", "", c).Code != 401 {
+		t.Fatal("disabled mode accepted guest")
+	}
+	c.Value += "x"
+	rec = do(t, s, "GET", "/api/me", "", "", c)
+	if rec.Code != 200 || strings.Contains(rec.Body.String(), id) || len(rec.Result().Cookies()) != 1 {
+		t.Fatal("invalid guest was not replaced")
+	}
+}
+
+func guestSocket(t *testing.T, srv *httptest.Server, path string,
+	c *http.Cookie, account string) *websocket.Conn {
+	t.Helper()
+	header := http.Header{
+		"Origin": {srv.URL}, "Cookie": {c.Name + "=" + c.Value}, "X-Forwarded-User": {account},
+	}
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + path
+	conn, _, err := websocket.DefaultDialer.DialContext(t.Context(), wsURL, header)
+	if err != nil {
+		t.Fatalf("dial guest: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	return conn
+}
+
+func TestExpectedUserOnlyChecksAuthenticatedCaller(t *testing.T) {
+	s := testServerMode(t, "", config.GuestFull)
+	c, guestID := bootstrapGuest(t, s)
+	code := decodeRoom(t, do(t, s, "POST", "/api/rooms", "host", "")).Code
+	path := "/api/rooms/" + code
+	check := func(method, path, expected string, cookie *http.Cookie, want int) {
+		t.Helper()
+		req := httptest.NewRequest(method, path, nil)
+		req.Header.Set("Origin", "http://"+req.Host)
+		req.Header.Set("X-Expected-User", url.PathEscape(expected))
+		if cookie != nil {
+			req.AddCookie(cookie)
+		}
+		rec := httptest.NewRecorder()
+		s.ServeHTTP(rec, req)
+		if rec.Code != want || (want == 409 && responseErrorCode(t, rec) != "identity_changed") {
+			t.Fatalf("%s %s: got %d, want %d", method, path, rec.Code, want)
+		}
+	}
+	check("POST", path+"/join", guestID, nil, 401)
+	check("GET", "/api/me/room", "alice", c, 409)
+	check("POST", "/api/rooms", "alice", c, 409)
+	check("POST", path+"/join", "alice", c, 409)
+	if _, ok := s.rooms.UserRoom(guestID); ok || s.rooms.RoomCount() != 1 {
+		t.Fatal("stale account request took a guest seat")
+	}
+	check("GET", "/api/me/room", guestID, c, 200)
+	check("POST", path+"/join", guestID, c, 200)
+	check("POST", path+"/leave", "alice", c, 409)
+	check("POST", path+"/abandon", "alice", c, 409)
+	if found, ok := s.rooms.UserRoom(guestID); !ok || found != code {
+		t.Fatal("stale account request released a guest seat")
+	}
+}
+
+func TestGuestLinkJoinBroadcastsToHost(t *testing.T) {
+	s := testServerMode(t, "", config.GuestJoining)
+	c, id := bootstrapGuest(t, s)
+	code := decodeRoom(t, do(t, s, "POST", "/api/rooms", "host", "")).Code
+	srv := httptest.NewServer(s)
+	defer srv.Close()
+	host := dialRoom(t, srv, "host", code)
+	guest := guestSocket(t, srv, "/api/ws?room="+code, c, "")
+	_, preview := readRoomMessage(t, guest)
+	if preview.You.Role != "spectator" || len(preview.Seats) != 1 {
+		t.Fatal("expected a spectator preview before joining")
+	}
+	if rec := do(t, s, "POST", "/api/rooms/"+code+"/join", "", "", c); rec.Code != 200 {
+		t.Fatalf("join returned %d", rec.Code)
+	}
+	readRoomUntil(t, host, "guest seat and enabled start", func(snap room.Snapshot) bool {
+		return len(snap.Seats) == 2 && snap.CanStart && snap.Seats[1].Guest &&
+			snap.Seats[1].UserID == id && snap.Seats[1].Connected
+	})
+}
+
+func TestJoiningGuestSeatPrecedence(t *testing.T) {
+	s := testServerMode(t, "", config.GuestJoining)
+	c, id := bootstrapGuest(t, s)
+	code := decodeRoom(t, do(t, s, "POST", "/api/rooms", "host", "")).Code
+	if do(t, s, "POST", "/api/rooms", "", "", c).Code != 403 {
+		t.Fatal("joining guest can create")
+	}
+	for _, path := range []string{"/api/ws/presence", "/api/ws/presence?room=" + code} {
+		if do(t, s, "GET", path, "", "", c).Code != 403 {
+			t.Fatal("joining guest allowed presence")
+		}
+	}
+	srv := httptest.NewServer(s)
+	defer srv.Close()
+	host := dialPresence(t, srv, "host", "Host", "?room="+code)
+	if len(readPresence(t, host).Online) != 0 {
+		t.Fatal("joining guest visible")
+	}
+	if err := host.WriteJSON(presence.Intent{Type: "invite", UserID: id}); err != nil {
+		t.Fatal(err)
+	}
+	if msg := readPresence(t, host); msg.Error == nil || msg.Error.Code != "not_online" {
+		t.Fatal("forged target accepted")
+	}
+	path := "/api/rooms/" + code
+	for _, account := range []string{"", "alice"} {
+		snap := decodeRoom(t, do(t, s, "POST", path+"/join", account, `{"displayName":"Ben"}`, c))
+		if snap.You.ID != id || len(snap.Seats) != 2 || !snap.Seats[1].Guest {
+			t.Fatal("guest changed on join/rejoin")
+		}
+	}
+	if do(t, s, "GET", "/api/ws/presence", "alice", "", c).Code != 403 {
+		t.Fatal("account elevated a guest seat")
+	}
+	me := do(t, s, "GET", "/api/me", "alice", "", c)
+	if me.Code != http.StatusOK || !strings.Contains(me.Body.String(), `"id":"`+id+`"`) ||
+		!strings.Contains(me.Body.String(), `"guest":true`) {
+		t.Fatal("account login bypassed guest seat precedence")
+	}
+	rm, _ := s.rooms.Get(code)
+	if err := rm.HandleIntent("host", room.Intent{Type: "start_game"}); err != nil {
+		t.Fatal(err)
+	}
+	conn := guestSocket(t, srv, "/api/ws?room="+code, c, "alice")
+	raw, snap := readRoomMessage(t, conn)
+	p, ok := findPlayer(snap, id)
+	if !ok || !p.Guest || snap.You.ID != id || snap.You.Role != "player" ||
+		strings.Contains(string(raw), c.Value) {
+		t.Fatal("guest lost seat or exposed credential")
+	}
+	if do(t, s, "POST", path+"/abandon", "alice", "", c).Code != 204 {
+		t.Fatal("abandon failed")
+	}
+	rec := do(t, s, "GET", "/api/me", "alice", "", c)
+	if !strings.Contains(rec.Body.String(), `"id":"alice"`) ||
+		!strings.Contains(rec.Body.String(), `"canInvite":true`) || len(rec.Result().Cookies()) != 0 {
+		t.Fatal("account not selected after release")
+	}
+}
+
+func TestFullGuestInvite(t *testing.T) {
+	s := testServerMode(t, "", config.GuestFull)
+	a, hostID := bootstrapGuest(t, s)
+	b, id := bootstrapGuest(t, s)
+	code := decodeRoom(t, do(t, s, "POST", "/api/rooms", "", "", a)).Code
+	srv := httptest.NewServer(s)
+	defer srv.Close()
+	host := guestSocket(t, srv, "/api/ws/presence?room="+code, a, "alice")
+	target := guestSocket(t, srv, "/api/ws/presence", b, "")
+	expectPresenceIdentity(t, host, hostID)
+	expectPresenceIdentity(t, target, id)
+	readPresenceUntil(t, host, "guest online", func(m presenceMessage) bool {
+		return len(m.Online) == 1 && m.Online[0].Guest
+	})
+	if err := host.WriteJSON(presence.Intent{Type: "invite", UserID: id}); err != nil {
+		t.Fatal(err)
+	}
+	inv := readPresenceUntil(t, target, "guest invite", func(m presenceMessage) bool {
+		return len(m.Invites) == 1 && m.Invites[0].FromGuest
+	}).Invites[0]
+	if err := target.WriteJSON(presence.Intent{Type: "accept_invite", InviteID: inv.ID}); err != nil {
+		t.Fatal(err)
+	}
+	readPresenceUntil(t, target, "accepted", func(m presenceMessage) bool {
+		return m.Type == "accepted" && m.Room.You.ID == id
+	})
+	if do(t, s, "POST", "/api/rooms/"+code+"/leave", "alice", "", a).Code != 204 {
+		t.Fatal("guest could not leave")
+	}
+	snap := decodeRoom(t, do(t, s, "GET", "/api/rooms/"+code, "", "", b))
+	if !snap.You.IsHost || !snap.Seats[0].Guest {
+		t.Fatal("guest lost label on promotion")
 	}
 }
 
@@ -376,9 +697,14 @@ func TestStaticServing(t *testing.T) {
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "console.log") {
 		t.Errorf("asset = %d %q", rec.Code, rec.Body.String())
 	}
-	rec = do(t, s, http.MethodGet, "/room/ABCDEF", "", "")
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "subprime-spa") {
-		t.Errorf("spa fallback = %d %q", rec.Code, rec.Body.String())
+	for _, path := range []string{
+		"/room/ABCDEF", "/oauth2/start?rd=%2F", "/authenticate?rd=/room/ABCDEF",
+	} {
+		rec = do(t, s, http.MethodGet, path, "", "")
+		if rec.Code != http.StatusOK || rec.Body.String() != "subprime-spa" ||
+			rec.Header().Get("Location") != "" {
+			t.Errorf("spa fallback for %s = %d %q", path, rec.Code, rec.Body.String())
+		}
 	}
 }
 
@@ -393,6 +719,7 @@ func TestWebSocketFlow(t *testing.T) {
 	dial := func(user string) *websocket.Conn {
 		t.Helper()
 		header := http.Header{}
+		header.Set("Origin", httpServer.URL)
 		header.Set("X-Forwarded-User", user)
 		header.Set("X-Forwarded-Preferred-Username", user+" name")
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -482,6 +809,7 @@ func TestWebSocketFlow(t *testing.T) {
 // presenceMessage is one message on the presence channel, whichever type it is.
 type presenceMessage struct {
 	Type    string                `json:"type"`
+	UserID  string                `json:"userId"`
 	Online  []presence.OnlineUser `json:"online"`
 	Sent    []presence.SentInvite `json:"sent"`
 	Invites []presence.Invitation `json:"invites"`
@@ -498,6 +826,7 @@ func dialPresence(
 ) *websocket.Conn {
 	t.Helper()
 	header := http.Header{}
+	header.Set("Origin", srv.URL)
 	header.Set("X-Forwarded-User", user)
 	header.Set("X-Forwarded-Preferred-Username", displayName)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -508,7 +837,15 @@ func dialPresence(
 		t.Fatalf("dial presence %s: %v", user, err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
+	expectPresenceIdentity(t, conn, user)
 	return conn
+}
+
+func expectPresenceIdentity(t *testing.T, conn *websocket.Conn, id string) {
+	t.Helper()
+	if msg := readPresence(t, conn); msg.Type != "identity" || msg.UserID != id {
+		t.Fatal("presence did not report the resolved caller before any other messages")
+	}
 }
 
 func readPresence(t *testing.T, conn *websocket.Conn) presenceMessage {
@@ -783,6 +1120,7 @@ func findPlayer(snap room.Snapshot, userID string) (game.PlayerView, bool) {
 func dialRoom(t *testing.T, srv *httptest.Server, user, code string) *websocket.Conn {
 	t.Helper()
 	header := http.Header{}
+	header.Set("Origin", srv.URL)
 	header.Set("X-Forwarded-User", user)
 	header.Set("X-Forwarded-Preferred-Username", user+" name")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

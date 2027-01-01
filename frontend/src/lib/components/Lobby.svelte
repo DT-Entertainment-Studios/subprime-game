@@ -10,6 +10,7 @@
 		onIntent,
 		onJoin,
 		joining = false,
+		canInvite,
 		online,
 		sent,
 		error,
@@ -21,6 +22,7 @@
 		onIntent: (intent: Intent) => void;
 		onJoin: (name: string, color: string) => void;
 		joining?: boolean;
+		canInvite: boolean;
 		online: OnlineUser[];
 		sent: SentInvite[];
 		error: string | null;
@@ -90,6 +92,7 @@
 				<li>
 					<span class="dot" style="background: {tokenColor(seat.color)}"></span>
 					<span>{seat.name}</span>
+					{#if seat.guest}<span class="badge">Gast</span>{/if}
 					{#if seat.host}<span class="badge">Gastgeber</span>{/if}
 					{#if seat.userId === room.you.id}<span class="badge">Du</span>{/if}
 					{#if !seat.connected}<span class="badge">offline</span>{/if}
@@ -128,7 +131,9 @@
 			{/if}
 		</section>
 
-		<LobbyInvites {room} {online} {sent} {error} {onInvite} {onCancel} {onDismissError} />
+		{#if canInvite}
+			<LobbyInvites {room} {online} {sent} {error} {onInvite} {onCancel} {onDismissError} />
+		{/if}
 	{:else}
 		<section class="card">
 			<h3>Beitreten</h3>
