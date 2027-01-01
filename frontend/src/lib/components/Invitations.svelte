@@ -4,12 +4,14 @@
 	let {
 		invites,
 		notice,
+		disabled = false,
 		onAccept,
 		onDecline,
 		onDismissNotice
 	}: {
 		invites: Invitation[];
 		notice: Invitation | null;
+		disabled?: boolean;
 		onAccept: (invite: Invitation) => void;
 		onDecline: (invite: Invitation) => void;
 		onDismissNotice: () => void;
@@ -19,7 +21,7 @@
 {#if notice || invites.length > 0}
 	{#if notice}
 		<div class="notice" role="status">
-			<span>Neue Einladung von {notice.fromName} in Raum {notice.room}.</span>
+			<span>Neue Einladung von {notice.fromName} {#if notice.fromGuest}<span class="badge">Gast</span> {/if}in Raum {notice.room}.</span>
 			<button class="plain" onclick={onDismissNotice}>Schließen</button>
 		</div>
 	{/if}
@@ -33,6 +35,7 @@
 						<div class="head">
 							<strong>Raum {invite.room}</strong>
 							<span class="muted">von {invite.fromName}</span>
+							{#if invite.fromGuest}<span class="badge">Gast</span>{/if}
 						</div>
 						<div class="row">
 							<button
@@ -42,6 +45,7 @@
 							>
 							<button
 								class="primary"
+								{disabled}
 								aria-label={`Einladung nach ${invite.room} annehmen`}
 								onclick={() => onAccept(invite)}>Annehmen</button
 							>

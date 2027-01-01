@@ -24,15 +24,14 @@ type Conn struct {
 	once sync.Once
 }
 
-var upgrader = websocket.Upgrader{
-	ReadBufferSize:  4096,
-	WriteBufferSize: 4096,
-	// Identity comes from the reverse proxy headers, never from the origin.
-	CheckOrigin: func(r *http.Request) bool { return true },
-}
-
-// Upgrade upgrades an HTTP request to a WebSocket connection.
-func Upgrade(w http.ResponseWriter, r *http.Request) (*Conn, error) {
+// Upgrade applies the same origin policy as the HTTP API at the handshake.
+func Upgrade(w http.ResponseWriter, r *http.Request,
+	checkOrigin func(*http.Request) bool) (*Conn, error) {
+	upgrader := websocket.Upgrader{
+		ReadBufferSize:  4096,
+		WriteBufferSize: 4096,
+		CheckOrigin:     checkOrigin,
+	}
 	c, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return nil, err

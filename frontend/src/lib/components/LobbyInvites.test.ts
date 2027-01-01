@@ -48,6 +48,17 @@ function card(heading: string): HTMLElement {
 }
 
 describe('LobbyInvites', () => {
+	it('labels online guests, sent targets and senders', () => {
+		render(LobbyInvites, {
+			room: room(),
+			online: [{ userId: 'ben', name: 'Ben', guest: true }],
+			sent: [{ ...invite('id', 'ben', 'Ben', 'anna', 'Anna'), guest: true, fromGuest: true }],
+			error: null,
+			...handlers
+		});
+		expect(screen.getAllByText('Gast')).toHaveLength(3);
+	});
+
 	it('renders the names of the users who are online', () => {
 		render(LobbyInvites, {
 			room: room(),

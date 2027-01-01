@@ -6,6 +6,7 @@
 	@api path /api /api/*
 	handle @api {
 		reverse_proxy {$SUBPRIME_BACKEND_URL:127.0.0.1:8080} {
+			header_up -Cookie
 			header_up X-Forwarded-User {args[0]}
 			header_up X-Forwarded-Preferred-Username {args[1]}
 			header_up X-Forwarded-Email {args[0]}@example.com
@@ -30,5 +31,16 @@
 }
 
 :8003 {
-	import dev ducato Ducato
+	@api path /api /api/*
+	handle @api {
+		reverse_proxy {$SUBPRIME_BACKEND_URL:127.0.0.1:8080} {
+			header_up -X-Forwarded-User
+			header_up -X-Forwarded-Preferred-Username
+			header_up -X-Forwarded-Email
+			header_up -X-Forwarded-Groups
+		}
+	}
+	handle {
+		reverse_proxy {$SUBPRIME_FRONTEND_URL:subprime:8081}
+	}
 }

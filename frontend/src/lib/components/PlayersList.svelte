@@ -74,6 +74,7 @@
 					<span>NAV: {formatMoney(player.netWorth)}</span>
 					<span>{ownedCount} {ownedCount === 1 ? 'Feld' : 'Felder'}</span>
 				</span>
+				{#if player.guest}<span class="badge">Gast</span>{/if}
 				{#if me?.id === player.id}<span class="badge">Du</span>{/if}
 				{#if player.autopilot?.active}<span class="badge" title="Autopilot aktiv">Autopilot</span>{/if}
 			</span>

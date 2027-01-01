@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/DT-Entertainment-Studios/subprime-game/backend/internal/auth"
 	"github.com/DT-Entertainment-Studios/subprime-game/backend/internal/board"
 	"github.com/DT-Entertainment-Studios/subprime-game/backend/internal/game"
 	"github.com/DT-Entertainment-Studios/subprime-game/backend/internal/rng"
@@ -82,6 +83,7 @@ type Member struct {
 // Seat is the public lobby seat view.
 type Seat struct {
 	UserID    string `json:"userId"`
+	Guest     bool   `json:"guest"`
 	Name      string `json:"name"`
 	Color     string `json:"color"`
 	Host      bool   `json:"host"`
@@ -318,6 +320,7 @@ func (r *Room) snapshotLocked(userID string) Snapshot {
 			}
 			snap.Seats = append(snap.Seats, Seat{
 				UserID:    m.UserID,
+				Guest:     auth.IsGuest(m.UserID),
 				Name:      m.Name,
 				Color:     m.Color,
 				Host:      m.Host,
@@ -925,6 +928,9 @@ func (r *Room) joinLobbyLocked(userID, name, color string) (Snapshot, error) {
 	}
 	r.members[userID] = m
 	r.order = append(r.order, userID)
+	// Link previews already have a spectator socket. No new connection will
+	// announce their seat or enable the host's start button.
+	r.broadcastLocked()
 	return r.snapshotLocked(userID), nil
 }
 

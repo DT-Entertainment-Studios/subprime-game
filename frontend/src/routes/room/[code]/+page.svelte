@@ -20,23 +20,59 @@
 	import CardPopups from '#lib/components/CardPopups.svelte';
 	import AutopilotToast from '#lib/components/AutopilotToast.svelte';
 	import GameOver from '#lib/components/GameOver.svelte';
+	import LoginButton from '#lib/components/LoginButton.svelte';
 	import ThemeToggle from '#lib/components/ThemeToggle.svelte';
 	import { tradeUI } from '#lib/trade-ui.svelte';
 
 	const code = $derived((page.params.code ?? '').toUpperCase());
 	let joining = $state(false);
 	let leaving = $state(false);
+	let loaded = $state(false);
+	let generation = 0;
 
 	const wakeLock = createScreenWakeLock();
 
-	onMount(() => {
-		void session.init().then(async () => {
-			await session.load(code);
-			session.connect(code);
-		});
+	$effect(() => {
+		const target = code;
+		const current = ++generation;
+		joining = false;
+		leaving = false;
+		loaded = false;
+		let refreshing = false;
+		async function refresh() {
+			if (refreshing || joining || leaving) return;
+			refreshing = true;
+			try {
+				const ready = await session.init();
+				if (generation !== current || target !== code) return;
+				if (!ready) return;
+				if (loaded && session.room?.code === target) return;
+				loaded = false;
+				if (await session.load(target) && generation === current && target === code) {
+					loaded = true;
+					session.connect(target);
+				}
+			} finally {
+				refreshing = false;
+			}
+		}
+		function retryOnline() {
+			if (loaded && session.room && !session.ready) void refresh();
+		}
+		untrack(() => void refresh());
+		window.addEventListener('focus', refresh);
+		window.addEventListener('online', retryOnline);
 		return () => {
+			generation++;
+			window.removeEventListener('focus', refresh);
+			window.removeEventListener('online', retryOnline);
 			session.disconnect();
-			presence.disconnectRoom(code);
+			presence.disconnectRoom(target);
+		};
+	});
+
+	onMount(() => {
+		return () => {
 			wakeLock.dispose();
 			tradeUI.resetDraft();
 			tradeUI.panelOpen = false;
@@ -44,7 +80,19 @@
 		};
 	});
 
-	const room = $derived(session.room);
+	const room = $derived(session.room?.code === code ? session.room : null);
+	const canLogin = $derived(session.canLogin && !joining && !leaving &&
+		(session.loginRequired || (loaded && room?.you.role === 'spectator')));
+
+	async function recheckLogin() {
+		if (!canLogin) return false;
+		const current = generation;
+		const target = code;
+		await session.init();
+		if (current !== generation || target !== code) return false;
+		if (!canLogin && session.ready && !room) window.location.reload();
+		return canLogin;
+	}
 	const game = $derived(room?.game ?? null);
 	const me = $derived(session.me);
 	const isMyTurn = $derived(session.isMyTurn);
@@ -91,8 +139,9 @@
 
 	// Only a lobby needs presence; leaving the lobby or the page closes this scope.
 	$effect(() => {
-		if (room?.phase === 'lobby') presence.connectRoom(code);
-		else presence.disconnectRoom(code);
+		if (loaded && room?.phase === 'lobby' && session.user?.canInvite) {
+			presence.connectRoom(code, session.user.id);
+		} else presence.disconnectRoom(code);
 	});
 
 	// Keep the screen on for the whole running game, release it otherwise.
@@ -103,9 +152,14 @@
 	}
 
 	async function handleJoin(name: string, color: string) {
+		if (joining || leaving || session.checking) return;
+		const current = generation;
 		joining = true;
-		await session.join(code, name, color);
-		joining = false;
+		try {
+			await session.join(code, name, color);
+		} finally {
+			if (generation === current) joining = false;
+		}
 	}
 
 	// A lobby leave must free the seat through REST before the view is left: a
@@ -113,18 +167,21 @@
 	// In a running or finished game there is no REST call; closing the room
 	// socket pauses the seat server-side and a rejoin continues it.
 	async function leave() {
-		if (leaving) return;
+		if (leaving || joining) return;
+		const current = generation;
+		const target = code;
 		leaving = true;
 		try {
-			if (room?.phase === 'lobby' && !(await session.leave(code))) return;
+			if (room?.phase === 'lobby' && !(await session.leave(target))) return;
+			if (generation !== current || target !== code) return;
 			session.disconnect();
-			presence.disconnectRoom(code);
+			presence.disconnectRoom(target);
 			await goto('/');
 		} finally {
 			// Teardown or navigation can fail; the guard must never stay set, or
 			// the control would be disabled forever. The page may already be
 			// navigating, which makes this write irrelevant.
-			leaving = false;
+			if (generation === current) leaving = false;
 		}
 	}
 
@@ -169,7 +226,18 @@
 			<button class="plain" aria-label="Verkleinern" onclick={() => adjustZoom(-0.1)}>−</button>
 			<span class="badge">{Math.round(preferences.current.zoom * 100)}%</span>
 			<button class="plain" aria-label="Vergrößern" onclick={() => adjustZoom(0.1)}>+</button>
-			<ThemeToggle />
+			<div class="login-theme-actions">
+				{#key page.params.code}
+					<LoginButton
+						user={session.ready || room ? session.user : null}
+						{canLogin}
+						code={page.params.code}
+						{recheckLogin}
+						onerror={(message) => session.error = message}
+					/>
+				{/key}
+				<ThemeToggle />
+			</div>
 			<!-- Mounted in every state so the trigger reserves the slot and "Verlassen"
 			     never jumps. The Lobby hides and disables it while its slot stays
 			     reserved. Fallback props keep it disabled while there is no game. -->
@@ -192,19 +260,26 @@
 	{#if session.error}
 		<div class="error-banner">
 			<span>{session.error}</span>
-			<button class="plain" onclick={() => session.clearError()}>Schließen</button>
+			{#if !room}
+				<button class="plain" onclick={() => window.location.reload()}>Erneut versuchen</button>
+			{:else}
+				<button class="plain" onclick={() => session.clearError()}>Schließen</button>
+			{/if}
 		</div>
 	{/if}
 
-	{#if !room}
+	{#if session.loginRequired}
+		<p class="muted pad">Bitte melde dich an, um den Raum zu öffnen.</p>
+	{:else if !room && !session.error}
 		<p class="muted pad">Raum wird geladen …</p>
-	{:else if room.phase === 'lobby'}
+	{:else if room?.phase === 'lobby'}
 		<div class="pad">
 			<Lobby
 				{room}
 				onIntent={send}
 				onJoin={handleJoin}
-				{joining}
+				joining={joining || leaving || session.checking || !session.ready}
+				canInvite={!!session.user?.canInvite}
 				online={presence.online}
 				sent={presence.sent}
 				error={presence.error}
@@ -213,7 +288,7 @@
 				onDismissError={() => presence.clearError()}
 			/>
 		</div>
-	{:else if game}
+	{:else if room && game}
 		<div class="game" style="zoom: {preferences.current.zoom};">
 			<main class="board-area">
 				<Board {game} {isMyTurn} {isDebtor} {debtor} {me} {selectedSeat} onIntent={send} />
@@ -296,6 +371,14 @@
 		border-bottom: 1px solid var(--md-sys-color-outline-variant);
 		background: var(--md-sys-color-surface-container);
 		flex-wrap: wrap;
+	}
+
+	.login-theme-actions {
+		display: inline-flex;
+		flex-wrap: nowrap;
+		white-space: nowrap;
+		align-items: center;
+		gap: inherit;
 	}
 
 	.brand {

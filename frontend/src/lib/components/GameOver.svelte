@@ -20,6 +20,7 @@
 			<p class="winner">
 				<span class="dot" style="background: {tokenColor(winner.color)}"></span>
 				{winner.name} gewinnt!
+				{#if winner.guest}<span class="badge">Gast</span>{/if}
 			</p>
 		{/if}
 		<table>
@@ -45,6 +46,7 @@
 						<td>
 							<span class="dot" style="background: {tokenColor(player.color)}"></span>
 							{player.name}
+							{#if player.guest}<span class="badge">Gast</span>{/if}
 						</td>
 						<td class="reason" title={info?.tooltip ?? ''}>
 							{player.bankrupt ? info!.label : '–'}
@@ -68,7 +70,7 @@
 									<span class="rent-tooltip" role="tooltip" id={`rent-tip-${player.seat}`}>
 										<ul class="rent-list">
 											{#each game.players.filter((o) => o.seat !== player.seat) as other (other.seat)}
-												<li>an {other.name}: {formatMoney(player.stats.rentPaidTo?.[other.seat] ?? 0)}</li>
+												<li>an {other.name}{#if other.guest} <span class="badge">Gast</span>{/if}: {formatMoney(player.stats.rentPaidTo?.[other.seat] ?? 0)}</li>
 											{/each}
 										</ul>
 									</span>

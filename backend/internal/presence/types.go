@@ -1,4 +1,4 @@
-// Package presence tracks the signed-in users who wait on the start page and
+// Package presence tracks invite-enabled users who wait on the start page and
 // carries room invitations over a dedicated WebSocket channel (Spec.md §6).
 package presence
 
@@ -21,11 +21,13 @@ type Intent struct {
 // OnlineUser is one start-page user as seen from a room lobby.
 type OnlineUser struct {
 	UserID string `json:"userId"`
+	Guest  bool   `json:"guest"`
 	Name   string `json:"name"`
 }
 
 // Invitation is one pending invitation as seen by the invitee.
 type Invitation struct {
+	FromGuest bool      `json:"fromGuest"`
 	ID        string    `json:"id"`
 	Room      string    `json:"room"`
 	FromID    string    `json:"fromId"`
@@ -35,6 +37,8 @@ type Invitation struct {
 
 // SentInvite is one pending invitation as seen by the inviting room.
 type SentInvite struct {
+	Guest     bool      `json:"guest"`
+	FromGuest bool      `json:"fromGuest"`
 	ID        string    `json:"id"`
 	UserID    string    `json:"userId"`
 	Name      string    `json:"name"`
